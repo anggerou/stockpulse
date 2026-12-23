@@ -129,17 +129,19 @@
 
   function mapDbItemToLocal(row) {
     const phys = row.physical_qty === null || row.physical_qty === undefined ? null : Number(row.physical_qty);
+    const dateFromLoc = row.location && /^\d{4}-\d{2}-\d{2}$/.test(row.location) ? row.location : null;
     return {
       id: row.id,
       name: row.name,
       systemQty: Number(row.system_qty || 0),
       physicalQty: phys,
-      itemDate: row.item_date || (row.created_at ? String(row.created_at).slice(0, 10) : todayIso()),
+      itemDate: row.item_date || dateFromLoc || (row.created_at ? String(row.created_at).slice(0, 10) : todayIso()),
       note: normalizeKeterangan(row.note, phys)
     };
   }
 
   function mapLocalItemToDb(item, sessionId, userId) {
+    const dateStr = item.itemDate || todayIso();
     return {
       id: item.id,
       session_id: sessionId,
@@ -147,15 +149,42 @@
       sku: item.id.slice(0, 8).toUpperCase(),
       name: item.name,
       category: 'Umum',
-      location: '-',
+      location: dateStr,
       system_qty: Number(item.systemQty || 0),
       physical_qty: item.physicalQty === null || item.physicalQty === '' ? null : Number(item.physicalQty),
       price: 0,
       note: normalizeKeterangan(item.note, item.physicalQty),
-      item_date: item.itemDate || todayIso(),
+      item_date: dateStr,
       monthly: [],
       updated_at: new Date().toISOString()
     };
+  }
+
+  let hasItemDateCol = true;
+
+  async function upsertItemsSafe(rows) {
+    if (!sb || !currentUser || !rows || rows.length === 0) return { error: null };
+    const cleanRows = hasItemDateCol ? rows : rows.map(({ item_date, ...rest }) => rest);
+    let { error } = await sb.from('opname_items').upsert(cleanRows);
+
+    if (error && /item_date|schema cache|PGRST204/i.test(error.message || '')) {
+      hasItemDateCol = false;
+      const fallbackRows = rows.map(({ item_date, ...rest }) => rest);
+      ({ error } = await sb.from('opname_items').upsert(fallbackRows));
+    }
+
+    if (error && /foreign key|23503|opname_items_session_id_fkey/i.test(error.message || '')) {
+      await sb.from('opname_sessions').upsert({
+        id: state.sessionId,
+        user_id: currentUser.id,
+        title: state.sessionTitle || 'Stock Opname',
+        updated_at: new Date().toISOString()
+      });
+      const retryRows = hasItemDateCol ? rows : rows.map(({ item_date, ...rest }) => rest);
+      ({ error } = await sb.from('opname_items').upsert(retryRows));
+    }
+
+    return { error };
   }
 
   function renderSessionSelect() {
@@ -199,7 +228,7 @@
       }
 
       const starterItems = createSampleItems().map(it => mapLocalItemToDb(it, created.id, currentUser.id));
-      await sb.from('opname_items').insert(starterItems);
+      await upsertItemsSafe(starterItems);
       sessionsList = [created];
       await selectCloudSession(created.id);
       return;
@@ -251,10 +280,10 @@
   async function syncItemUpsert(item) {
     if (!sb || !currentUser || !state.sessionId) return;
     const payload = mapLocalItemToDb(item, state.sessionId, currentUser.id);
-    const { error } = await sb.from('opname_items').upsert(payload);
+    const { error } = await upsertItemsSafe([payload]);
     if (error) {
       console.error('Supabase upsert item error:', error);
-      showToast('Gagal menyimpan perubahan ke Supabase.', 'error');
+      showToast(`Gagal menyimpan: ${error.message}`, 'error');
     } else {
       await sb.from('opname_sessions')
         .update({ updated_at: new Date().toISOString() })
@@ -544,7 +573,7 @@
         saveLocalState();
         if (sb && currentUser && state.sessionId) {
           const rows = imported.map(it => mapLocalItemToDb(it, state.sessionId, currentUser.id));
-          await sb.from('opname_items').insert(rows);
+          await upsertItemsSafe(rows);
         }
         renderAll();
         showToast(`${imported.length} barang berhasil diimport.`, 'success');
@@ -737,7 +766,7 @@
       const demoItems = createSampleItems();
       if (sb && currentUser && state.sessionId) {
         await sb.from('opname_items').delete().eq('session_id', state.sessionId);
-        await sb.from('opname_items').insert(demoItems.map(i => mapLocalItemToDb(i, state.sessionId, currentUser.id)));
+        await upsertItemsSafe(demoItems.map(i => mapLocalItemToDb(i, state.sessionId, currentUser.id)));
       }
       state.items = demoItems;
       saveLocalState();
