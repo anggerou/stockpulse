@@ -25,10 +25,13 @@ create table if not exists public.opname_items (
   physical_qty integer,
   price numeric not null default 0,
   note text not null default '',
+  item_date text not null default '',
   monthly jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.opname_items add column if not exists item_date text not null default '';
 
 -- 3. Index untuk performa query per user & per sesi
 create index if not exists idx_opname_sessions_user_id on public.opname_sessions(user_id);
