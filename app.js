@@ -381,9 +381,9 @@
           <td class="py-3.5 px-4 text-center font-semibold">${Number(item.systemQty)}</td>
           <td class="py-3.5 px-4">
             <div class="flex items-center justify-center gap-1.5">
-              <button type="button" data-step="${item.id}" data-delta="-1" class="w-8 h-8 rounded-xl border border-alabaster_grey-700 dark:border-white/15 hover:bg-alabaster_grey-800 dark:hover:bg-white/10 font-bold no-print">−</button>
+              <button type="button" data-step="${item.id}" data-delta="-1" class="w-8 h-8 rounded-xl border border-alabaster_grey-700 dark:border-white/15 hover:bg-alabaster_grey-800 dark:hover:bg-white/10 flex items-center justify-center no-print"><span class="material-symbols-rounded text-[16px]">remove</span></button>
               <input type="number" min="0" data-phys-input="${item.id}" value="${physDisplay}" placeholder="—" class="w-16 text-center py-1.5 rounded-xl border border-alabaster_grey-700 dark:border-white/20 bg-transparent focus:border-stormy_teal focus:outline-none text-sm font-bold" />
-              <button type="button" data-step="${item.id}" data-delta="1" class="w-8 h-8 rounded-xl border border-alabaster_grey-700 dark:border-white/15 hover:bg-alabaster_grey-800 dark:hover:bg-white/10 font-bold no-print">+</button>
+              <button type="button" data-step="${item.id}" data-delta="1" class="w-8 h-8 rounded-xl border border-alabaster_grey-700 dark:border-white/15 hover:bg-alabaster_grey-800 dark:hover:bg-white/10 flex items-center justify-center no-print"><span class="material-symbols-rounded text-[16px]">add</span></button>
             </div>
           </td>
           <td class="py-3.5 px-4 text-center">
@@ -398,8 +398,8 @@
             </select>
           </td>
           <td class="py-3.5 px-5 text-right whitespace-nowrap no-print">
-            <button type="button" data-edit="${item.id}" class="px-2.5 py-1 rounded-xl text-xs font-semibold hover:bg-alabaster_grey-800 dark:hover:bg-white/10 mr-1">Edit</button>
-            <button type="button" data-del="${item.id}" class="px-2.5 py-1 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40">Hapus</button>
+            <button type="button" data-edit="${item.id}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold hover:bg-alabaster_grey-800 dark:hover:bg-white/10 mr-1"><span class="material-symbols-rounded text-[15px]">edit</span>Edit</button>
+            <button type="button" data-del="${item.id}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"><span class="material-symbols-rounded text-[15px]">delete</span>Hapus</button>
           </td>
         </tr>`;
     }).join('');
@@ -435,13 +435,13 @@
 
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5">
-              <button type="button" data-step="${item.id}" data-delta="-1" class="w-9 h-9 rounded-xl border border-alabaster_grey-700 dark:border-white/15 font-bold">−</button>
+              <button type="button" data-step="${item.id}" data-delta="-1" class="w-9 h-9 rounded-xl border border-alabaster_grey-700 dark:border-white/15 flex items-center justify-center"><span class="material-symbols-rounded text-[16px]">remove</span></button>
               <input type="number" min="0" data-phys-input="${item.id}" value="${physDisplay}" placeholder="Qty SO" class="w-20 h-9 text-center rounded-xl border border-alabaster_grey-700 dark:border-white/20 bg-transparent font-bold text-sm" />
-              <button type="button" data-step="${item.id}" data-delta="1" class="w-9 h-9 rounded-xl border border-alabaster_grey-700 dark:border-white/15 font-bold">+</button>
+              <button type="button" data-step="${item.id}" data-delta="1" class="w-9 h-9 rounded-xl border border-alabaster_grey-700 dark:border-white/15 flex items-center justify-center"><span class="material-symbols-rounded text-[16px]">add</span></button>
             </div>
             <div class="flex items-center gap-1">
-              <button type="button" data-edit="${item.id}" class="px-3 py-2 rounded-xl text-xs font-semibold bg-alabaster_grey-800 dark:bg-white/10">Edit</button>
-              <button type="button" data-del="${item.id}" class="px-3 py-2 rounded-xl text-xs font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400">Hapus</button>
+              <button type="button" data-edit="${item.id}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-alabaster_grey-800 dark:bg-white/10"><span class="material-symbols-rounded text-[15px]">edit</span>Edit</button>
+              <button type="button" data-del="${item.id}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400"><span class="material-symbols-rounded text-[15px]">delete</span>Hapus</button>
             </div>
           </div>
         </div>`;
