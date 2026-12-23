@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="id">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StockPulse — Stock Opname & Rekonsiliasi Stok</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap"
+    rel="stylesheet" />
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            graphite: { DEFAULT: '#353535', 100: '#0b0b0b', 200: '#151515', 300: '#202020', 400: '#2b2b2b', 500: '#353535', 600: '#5e5e5e', 700: '#868686', 800: '#aeaeae', 900: '#d7d7d7' },
+            stormy_teal: { DEFAULT: '#3c6e71', 100: '#0c1617', 200: '#182c2d', 300: '#244344', 400: '#30595b', 500: '#3c6e71', 600: '#539a9e', 700: '#7bb6b9', 800: '#a7ced1', 900: '#d3e7e8' },
+            alabaster_grey: { DEFAULT: '#d9d9d9', 100: '#2b2b2b', 200: '#575757', 300: '#828282', 400: '#adadad', 500: '#d9d9d9', 600: '#e0e0e0', 700: '#e8e8e8', 800: '#f0f0f0', 900: '#f7f7f7' },
+            yale_blue: { DEFAULT: '#284b63', 100: '#080f14', 200: '#101e27', 300: '#182d3b', 400: '#203c4e', 500: '#284b63', 600: '#3e7397', 700: '#6099be', 800: '#95bbd4', 900: '#cadde9' }
+          },
+          fontFamily: {
+            display: ['"Bricolage Grotesque"', 'sans-serif'],
+            serif: ['"Instrument Serif"', 'Georgia', 'serif'],
+            sans: ['"Instrument Sans"', 'system-ui', 'sans-serif'],
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="stylesheet" href="style.css" />
+  <script>
+    (function () {
+      const savedTheme = localStorage.getItem('stockpulse_theme');
+      if (savedTheme === 'dark') document.documentElement.classList.add('dark');
+    })();
+  </script>
+</head>
+
+<body class="font-sans antialiased min-h-screen flex flex-col">
+
+  <!-- Floating Pill Navbar (Gaya Portfolio Angger) -->
+  <nav class="floating-nav no-print" id="floatingNav">
+    <div class="flex items-center gap-2 pl-2 pr-1">
+      <div class="w-7 h-7 rounded-full bg-yale_blue text-white flex items-center justify-center shrink-0">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+        </svg>
+      </div>
+      <span class="font-display font-bold text-sm tracking-tight hidden sm:inline">StockPulse</span>
+    </div>
+
+    <div class="h-4 w-px bg-alabaster_grey-700 dark:bg-white/15 mx-0.5"></div>
+
+    <button id="viewGridBtn" type="button" class="nav-item active text-xs sm:text-sm">Grid Opname</button>
+    <button id="viewSheetBtn" type="button" class="nav-item text-xs sm:text-sm">Spreadsheet</button>
+
+    <button id="btnQuickScan" type="button" class="nav-item text-xs sm:text-sm hidden md:inline-flex" title="Mode Hitung Cepat">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z" />
+      </svg>
+      <span>Hitung Cepat</span>
+    </button>
+
+    <div class="h-4 w-px bg-alabaster_grey-700 dark:bg-white/15 mx-0.5"></div>
+
+    <button id="btnAuthTrigger" type="button" class="nav-item text-xs sm:text-sm" title="Akun & Cloud Sync">
+      <span id="authStatusDot" class="w-2 h-2 rounded-full bg-amber-500"></span>
+      <span id="authNavLabel" class="max-w-[110px] truncate">Masuk</span>
+    </button>
+
+    <button id="btnThemeToggle" type="button" class="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition" aria-label="Ganti Tema">
+      <svg id="iconSun" class="w-4 h-4 hidden dark:block text-stormy_teal-800" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707m12.728 0l-.707-.707M6.343 6.343l-.707-.707M12 8a4 4 0 100 8 4 4 0 000-8z" />
+      </svg>
+      <svg id="iconMoon" class="w-4 h-4 block dark:hidden text-yale_blue" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+      </svg>
+    </button>
+
+    <button id="btnMoreMenu" type="button" class="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition" aria-label="Menu lainnya">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 5v.01M12 12v.01M12 19v.01" />
+      </svg>
+    </button>
+  </nav>
+
+  <!-- Dropdown Menu Sesi & Data -->
+  <div id="moreMenu" class="hidden fixed right-4 sm:right-8 top-16 z-50 w-64 bento-card p-2 no-print">
+    <button id="menuQuickScanMobile" class="md:hidden w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm hover:bg-alabaster_grey-800 dark:hover:bg-white/10 text-left">
+      <span>⚡</span> Mode Hitung Cepat
+    </button>
+    <button id="menuNewSession" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm hover:bg-alabaster_grey-800 dark:hover:bg-white/10 text-left">
+      <span>🆕</span> Buat Sesi Opname Baru
+    </button>
+    <button id="menuExportCsv" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm hover:bg-alabaster_grey-800 dark:hover:bg-white/10 text-left">
+      <span>⬇️</span> Export Laporan CSV
+    </button>
+    <label class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm hover:bg-alabaster_grey-800 dark:hover:bg-white/10 cursor-pointer">
+      <span>⬆️</span> Import Barang (CSV)
+      <input id="inputImportCsv" type="file" accept=".csv,text/csv" class="hidden" />
+    </label>
+    <button id="menuPrint" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm hover:bg-alabaster_grey-800 dark:hover:bg-white/10 text-left">
+      <span>🖨️</span> Cetak / Simpan PDF
+    </button>
+    <div class="my-1 border-t border-alabaster_grey-700 dark:border-white/10"></div>
+    <button id="menuResetDemo" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-left">
+      <span>↺</span> Muat Ulang Data Contoh
+    </button>
+    <button id="menuClearAll" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-sm text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-left">
+      <span>🗑️</span> Hapus Semua Data Sesi
+    </button>
+  </div>
+
+  <!-- Hero Header dengan Soft Gradient & Ambient Shapes -->
+  <header class="hero-blend pt-24 sm:pt-28 pb-10 no-print">
+    <div class="hero-sky-base" aria-hidden="true"></div>
+    <div class="hero-shape shape-1" aria-hidden="true"></div>
+    <div class="hero-shape shape-2" aria-hidden="true"></div>
+    <div class="hero-shape shape-3" aria-hidden="true"></div>
+    <div class="hero-soft-overlay" aria-hidden="true"></div>
+    <div class="hero-bottom-fade" aria-hidden="true"></div>
+
+    <div class="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+      <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-5">
+        <div class="space-y-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="cloudStatusBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/80 dark:bg-white/10 text-yale_blue dark:text-stormy_teal-800 border border-alabaster_grey-700 dark:border-white/15 backdrop-blur">
+              <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+              Mode Lokal (Isi env.js untuk Supabase)
+            </span>
+            <span id="sessionDateText" class="text-xs font-medium px-3 py-1 rounded-full bg-white/60 dark:bg-white/10 text-graphite-600 dark:text-stormy_teal-800"></span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-3">
+            <input id="sessionTitleInput" type="text"
+              class="hero-blend-title text-3xl sm:text-5xl bg-transparent border-b-2 border-transparent hover:border-stormy_teal/40 focus:border-stormy_teal focus:outline-none px-1 -ml-1 rounded-none w-full sm:w-auto min-w-[280px]"
+              aria-label="Nama sesi opname" />
+          </div>
+
+          <p class="hero-blend-subtitle text-sm sm:text-base font-medium max-w-2xl">
+            Opname gudang &amp; rekonsiliasi stok real-time. Selisih dihitung otomatis dari
+            <span class="font-serif italic text-lg">Stok Fisik − Stok Sistem</span>.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2.5">
+          <select id="sessionSelect" class="hidden px-3.5 py-2.5 rounded-2xl bg-white/85 dark:bg-stormy_teal-100/80 border border-alabaster_grey-700 dark:border-white/15 text-xs sm:text-sm font-semibold focus:outline-none focus:border-stormy_teal">
+          </select>
+
+          <button id="btnOpenAdd" type="button"
+            class="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-semibold bg-yale_blue hover:bg-yale_blue-400 dark:bg-stormy_teal dark:hover:bg-stormy_teal-400 text-white shadow-lg shadow-yale_blue/20 transition active:scale-[0.98]">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+            </svg>
+            <span>Tambah Barang</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Progress Bar Card -->
+      <div class="bento-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="space-y-0.5">
+          <p class="text-xs uppercase tracking-[0.2em] font-semibold text-graphite-600 dark:text-stormy_teal-700">Progress Penghitungan</p>
+          <p class="text-sm text-graphite-600 dark:text-alabaster_grey-400">Pastikan seluruh SKU terkonfirmasi fisik sebelum tutup sesi.</p>
+        </div>
+        <div class="w-full sm:w-80 space-y-2">
+          <div class="flex items-center justify-between text-xs font-semibold">
+            <span class="text-graphite-600 dark:text-stormy_teal-800">Terkonfirmasi</span>
+            <span id="progressLabel" class="font-display text-sm text-yale_blue dark:text-stormy_teal-700">0 / 0 (0%)</span>
+          </div>
+          <div class="w-full h-2.5 bg-alabaster_grey-800 dark:bg-white/10 rounded-full overflow-hidden">
+            <div id="progressBar" class="h-full bg-gradient-to-r from-yale_blue to-stormy_teal rounded-full transition-all duration-300" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pb-14 space-y-6">
+
+    <!-- Bento KPI Cards -->
+    <section class="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+      <div class="bento-card bento-kpi p-5">
+        <p class="text-[11px] uppercase tracking-[0.18em] font-semibold text-graphite-600 dark:text-stormy_teal-700">Total SKU</p>
+        <p id="kpiTotalSku" class="font-display text-3xl font-bold mt-2">0</p>
+        <p class="text-xs text-graphite-700 dark:text-alabaster_grey-400 mt-1">Barang terdaftar</p>
+      </div>
+      <div class="bento-card bento-kpi p-5">
+        <p class="text-[11px] uppercase tracking-[0.18em] font-semibold text-graphite-600 dark:text-stormy_teal-700">Sudah Dihitung</p>
+        <p id="kpiCounted" class="font-display text-3xl font-bold text-yale_blue dark:text-stormy_teal-600 mt-2">0</p>
+        <p class="text-xs text-graphite-700 dark:text-alabaster_grey-400 mt-1">Terkonfirmasi fisik</p>
+      </div>
+      <div class="bento-card bento-kpi p-5">
+        <p class="text-[11px] uppercase tracking-[0.18em] font-semibold text-graphite-600 dark:text-stormy_teal-700">Sesuai (0)</p>
+        <p id="kpiMatch" class="font-display text-3xl font-bold text-emerald-600 dark:text-emerald-400 mt-2">0</p>
+        <p class="text-xs text-graphite-700 dark:text-alabaster_grey-400 mt-1">Tanpa selisih</p>
+      </div>
+      <div class="bento-card bento-kpi p-5">
+        <p class="text-[11px] uppercase tracking-[0.18em] font-semibold text-graphite-600 dark:text-stormy_teal-700">Selisih +/-</p>
+        <p id="kpiDiffItems" class="font-display text-3xl font-bold text-amber-600 dark:text-amber-400 mt-2">0</p>
+        <p class="text-xs text-graphite-700 dark:text-alabaster_grey-400 mt-1">Perlu investigasi</p>
+      </div>
+      <div class="col-span-2 lg:col-span-1 bento-card bento-kpi p-5">
+        <p class="text-[11px] uppercase tracking-[0.18em] font-semibold text-graphite-600 dark:text-stormy_teal-700">Nilai Selisih</p>
+        <p id="kpiDiffValue" class="font-display text-2xl sm:text-3xl font-bold mt-2 truncate">Rp 0</p>
+        <p class="text-xs text-graphite-700 dark:text-alabaster_grey-400 mt-1">Estimasi rupiah</p>
+      </div>
+    </section>
+
+    <!-- Filter, Search & Status Tabs -->
+    <section class="bento-card p-4 sm:p-5 space-y-4 no-print">
+      <div class="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+        <div class="relative flex-1">
+          <svg class="w-4 h-4 text-graphite-700 absolute left-4 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 104.5 4.5a7.5 7.5 0 0012.15 12.15z" />
+          </svg>
+          <input id="searchInput" type="text" placeholder="Cari nama barang, SKU/barcode, atau rak/lokasi..."
+            class="w-full pl-11 pr-4 py-2.5 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-alabaster_grey-900 dark:bg-white/5 focus:bg-white dark:focus:bg-white/10 focus:border-stormy_teal focus:outline-none text-sm transition" />
+        </div>
+
+        <div class="flex flex-wrap sm:flex-nowrap gap-2">
+          <select id="categoryFilter" class="px-3.5 py-2.5 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-white dark:bg-stormy_teal-100 text-sm focus:border-stormy_teal focus:outline-none">
+            <option value="ALL">Semua Kategori</option>
+          </select>
+          <select id="locationFilter" class="px-3.5 py-2.5 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-white dark:bg-stormy_teal-100 text-sm focus:border-stormy_teal focus:outline-none">
+            <option value="ALL">Semua Lokasi</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <button data-status="ALL" class="status-tab px-4 py-1.5 rounded-full text-xs sm:text-sm font-semibold bg-yale_blue text-white shrink-0 transition">Semua</button>
+        <button data-status="PENDING" class="status-tab px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium bg-alabaster_grey-800 dark:bg-white/10 text-graphite-600 dark:text-alabaster_grey-400 hover:bg-alabaster_grey-700 shrink-0 transition">Belum Dihitung</button>
+        <button data-status="MATCH" class="status-tab px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium bg-alabaster_grey-800 dark:bg-white/10 text-graphite-600 dark:text-alabaster_grey-400 hover:bg-alabaster_grey-700 shrink-0 transition">Sesuai</button>
+        <button data-status="DEFICIT" class="status-tab px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium bg-alabaster_grey-800 dark:bg-white/10 text-graphite-600 dark:text-alabaster_grey-400 hover:bg-alabaster_grey-700 shrink-0 transition">Kurang (-)</button>
+        <button data-status="SURPLUS" class="status-tab px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium bg-alabaster_grey-800 dark:bg-white/10 text-graphite-600 dark:text-alabaster_grey-400 hover:bg-alabaster_grey-700 shrink-0 transition">Lebih (+)</button>
+      </div>
+    </section>
+
+    <!-- Tabel Desktop -->
+    <section id="gridViewSection" class="hidden md:block bento-card overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="bg-alabaster_grey-900 dark:bg-white/5 border-b border-alabaster_grey-700 dark:border-white/10 text-[11px] uppercase tracking-[0.15em] text-graphite-600 dark:text-stormy_teal-700 font-semibold">
+              <th class="py-4 px-5">Barang &amp; SKU</th>
+              <th class="py-4 px-3">Lokasi</th>
+              <th class="py-4 px-3 text-right">Stok Sistem</th>
+              <th class="py-4 px-3 text-center w-44">Stok Fisik</th>
+              <th class="py-4 px-3 text-right">Selisih</th>
+              <th class="py-4 px-3 text-right">Nilai Selisih</th>
+              <th class="py-4 px-3">Status</th>
+              <th class="py-4 px-5 text-right no-print">Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="tableBody" class="divide-y divide-alabaster_grey-800 dark:divide-white/10 text-sm"></tbody>
+        </table>
+      </div>
+      <div id="emptyStateDesktop" class="hidden py-14 text-center">
+        <p class="font-medium">Tidak ada barang yang cocok dengan filter.</p>
+        <p class="text-xs text-graphite-700 dark:text-alabaster_grey-400 mt-1">Coba ubah kata kunci pencarian atau tambah barang baru.</p>
+      </div>
+    </section>
+
+    <!-- Kartu Mobile -->
+    <section id="mobileCards" class="md:hidden space-y-3"></section>
+
+    <!-- Spreadsheet Bulanan (Jan - Des) -->
+    <section id="monthlySheetSection" class="hidden space-y-4">
+      <div class="bento-card p-5">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div class="space-y-1">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h2 class="font-display text-xl font-bold">Spreadsheet Stock Opname Bulanan</h2>
+              <span class="text-xs font-semibold px-3 py-0.5 rounded-full bg-stormy_teal-900 dark:bg-stormy_teal-200 text-yale_blue dark:text-stormy_teal-800">Tahun 2026</span>
+            </div>
+            <p class="text-xs sm:text-sm text-graphite-600 dark:text-alabaster_grey-400">
+              Klik sel bulan untuk edit stok fisik langsung. Klik nama barang untuk melihat grafik selisih Jan–Des.
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 no-print">
+            <select id="sheetMetricSelect" class="px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-alabaster_grey-900 dark:bg-stormy_teal-100 text-xs sm:text-sm font-semibold focus:border-stormy_teal focus:outline-none">
+              <option value="physical">Mode Sel: Stok Fisik</option>
+              <option value="diff">Mode Sel: Selisih (Fisik − Sistem)</option>
+              <option value="system">Mode Sel: Stok Sistem</option>
+            </select>
+            <button id="btnAddMonthRow" type="button" class="px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 hover:bg-alabaster_grey-800 dark:hover:bg-white/10 text-xs sm:text-sm font-semibold">
+              + Barang Baru
+            </button>
+          </div>
+        </div>
+
+        <div id="focusedItemPanel" class="mt-4 rounded-2xl border border-stormy_teal-800 dark:border-stormy_teal-300/40 bg-stormy_teal-900/40 dark:bg-stormy_teal-100/40 p-4">
+          <p class="text-xs text-graphite-600 dark:text-alabaster_grey-400">Ketik nama atau SKU di kolom cari untuk memfokuskan riwayat bulanan barang.</p>
+        </div>
+      </div>
+
+      <div class="bento-card overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="bg-alabaster_grey-800 dark:bg-white/10 border-b border-alabaster_grey-700 dark:border-white/15 font-bold">
+                <th class="sticky left-0 z-20 bg-alabaster_grey-800 dark:bg-graphite-200 py-3 px-3 border-r border-alabaster_grey-700 dark:border-white/15 min-w-[220px]">Barang / SKU</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Jan</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Feb</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Mar</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Apr</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Mei</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Jun</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Jul</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Agu</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Sep</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Okt</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Nov</th>
+                <th class="py-3 px-2 border-r border-alabaster_grey-700 dark:border-white/10 text-center w-14">Des</th>
+                <th class="py-3 px-3 text-right min-w-[90px]">Total Selisih</th>
+              </tr>
+            </thead>
+            <tbody id="sheetBody" class="divide-y divide-alabaster_grey-700 dark:divide-white/10"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal Tambah / Edit Barang -->
+  <div id="itemModal" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bento-card max-w-lg w-full overflow-hidden">
+      <div class="px-6 py-4 border-b border-alabaster_grey-700 dark:border-white/10 flex items-center justify-between">
+        <h2 id="itemModalTitle" class="font-display font-bold text-lg">Tambah Barang</h2>
+        <button id="closeItemModal" type="button" class="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10">✕</button>
+      </div>
+      <form id="itemForm" class="p-6 space-y-4">
+        <input type="hidden" id="editItemId" />
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold mb-1">SKU / Barcode *</label>
+            <input id="inputSku" type="text" required placeholder="Contoh: SKU-009" class="w-full px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-sm focus:border-stormy_teal focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold mb-1">Kategori</label>
+            <input id="inputCategory" type="text" placeholder="Contoh: Elektronik" class="w-full px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-sm focus:border-stormy_teal focus:outline-none" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold mb-1">Nama Barang *</label>
+          <input id="inputName" type="text" required placeholder="Contoh: Kabel USB-C Braided 1m" class="w-full px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-sm focus:border-stormy_teal focus:outline-none" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-xs font-semibold mb-1">Lokasi / Rak</label>
+            <input id="inputLocation" type="text" placeholder="Rak A-1" class="w-full px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-sm focus:border-stormy_teal focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold mb-1">Stok Sistem</label>
+            <input id="inputSystemQty" type="number" min="0" value="0" class="w-full px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-sm focus:border-stormy_teal focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold mb-1">Harga Satuan (Rp)</label>
+            <input id="inputPrice" type="number" min="0" value="0" class="w-full px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-sm focus:border-stormy_teal focus:outline-none" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold mb-1">Catatan Opname (Opsional)</label>
+          <input id="inputNote" type="text" placeholder="Contoh: Kemasan penyok, retur, dll." class="w-full px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-sm focus:border-stormy_teal focus:outline-none" />
+        </div>
+        <div class="pt-2 flex justify-end gap-2">
+          <button type="button" id="cancelItemModal" class="px-4 py-2 rounded-2xl text-sm font-medium hover:bg-black/5 dark:hover:bg-white/10">Batal</button>
+          <button type="submit" class="px-5 py-2 rounded-2xl text-sm font-semibold bg-yale_blue hover:bg-yale_blue-400 dark:bg-stormy_teal text-white">Simpan Barang</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Mode Hitung Cepat -->
+  <div id="quickScanModal" class="hidden fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bento-card max-w-md w-full overflow-hidden">
+      <div class="px-6 py-4 bg-yale_blue dark:bg-stormy_teal text-white flex items-center justify-between">
+        <div>
+          <h2 class="font-display font-bold text-base">Mode Hitung Cepat</h2>
+          <p class="text-xs text-white/80">Scan barcode atau ketik SKU, lalu tekan Enter</p>
+        </div>
+        <button id="closeQuickScan" type="button" class="p-1.5 rounded-full hover:bg-white/15">✕</button>
+      </div>
+      <div class="p-6 space-y-4">
+        <input id="quickScanInput" type="text" placeholder="Scan / ketik SKU atau nama barang..."
+          class="w-full px-4 py-3 rounded-2xl border-2 border-stormy_teal-800 dark:border-white/20 bg-transparent focus:border-stormy_teal focus:outline-none text-sm font-medium" autocomplete="off" />
+
+        <div id="quickScanResult" class="rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-alabaster_grey-900 dark:bg-white/5 p-4 space-y-3">
+          <p class="text-xs text-graphite-600 dark:text-alabaster_grey-400 text-center">Belum ada barang terpilih. Ketik SKU/nama di atas.</p>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 pt-1">
+          <button id="quickPrevBtn" type="button" class="px-3.5 py-2 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10">← Sebelumnya</button>
+          <button id="quickNextPendingBtn" type="button" class="px-3.5 py-2 rounded-2xl bg-yale_blue dark:bg-stormy_teal text-white text-xs font-semibold">Barang Belum Dihitung →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Akun Supabase (Daftar / Masuk / Keluar) -->
+  <div id="authModal" class="hidden fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bento-card max-w-md w-full overflow-hidden">
+      <div class="px-6 py-4 bg-gradient-to-r from-yale_blue to-stormy_teal text-white flex items-center justify-between">
+        <div>
+          <h2 class="font-display font-bold text-lg">Akun StockPulse</h2>
+          <p class="text-xs text-white/80">Sinkronisasi data stock opname ke Supabase</p>
+        </div>
+        <button id="closeAuthModal" type="button" class="p-1.5 rounded-full hover:bg-white/15">✕</button>
+      </div>
+
+      <!-- Jika Belum Login -->
+      <div id="authFormContainer" class="p-6 space-y-4">
+        <div class="flex rounded-2xl bg-alabaster_grey-800 dark:bg-white/10 p-1">
+          <button id="tabSignIn" type="button" class="flex-1 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-stormy_teal text-graphite-100 dark:text-white shadow-sm transition">Masuk</button>
+          <button id="tabSignUp" type="button" class="flex-1 py-2 rounded-xl text-xs font-semibold text-graphite-600 dark:text-alabaster_grey-400 transition">Daftar Akun Baru</button>
+        </div>
+
+        <form id="authForm" class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold mb-1">Email</label>
+            <input id="authEmail" type="email" required placeholder="nama@email.com"
+              class="w-full px-3.5 py-2.5 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-sm focus:border-stormy_teal focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold mb-1">Password</label>
+            <input id="authPassword" type="password" required minlength="6" placeholder="Minimal 6 karakter"
+              class="w-full px-3.5 py-2.5 rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-sm focus:border-stormy_teal focus:outline-none" />
+          </div>
+          <p id="authEnvWarning" class="hidden text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-3">
+            Supabase belum dikonfigurasi. Isi <code>SUPABASE_URL</code> dan <code>SUPABASE_ANON_KEY</code> di file <code>env.js</code> terlebih dahulu.
+          </p>
+          <div id="authPendingNotice" class="hidden text-xs text-stormy_teal-200 dark:text-stormy_teal-800 bg-stormy_teal-900/60 dark:bg-stormy_teal-200/30 border border-stormy_teal-800 dark:border-stormy_teal-600 rounded-xl p-3 space-y-2">
+            <p id="authPendingText">Email konfirmasi sudah dikirim. Cek inbox/spam kamu lalu klik link verifikasi.</p>
+            <button id="btnResendConfirm" type="button" class="font-semibold underline hover:no-underline">Kirim Ulang Email Konfirmasi</button>
+          </div>
+          <button id="authSubmitBtn" type="submit"
+            class="w-full py-2.5 rounded-2xl bg-yale_blue hover:bg-yale_blue-400 dark:bg-stormy_teal text-white font-semibold text-sm transition">
+            Masuk ke Akun
+          </button>
+          <div class="text-center">
+            <button id="btnForgotPassword" type="button" class="text-xs text-graphite-600 dark:text-alabaster_grey-400 hover:underline">Lupa password? Kirim link reset</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Jika Sudah Login -->
+      <div id="authProfileContainer" class="hidden p-6 space-y-4">
+        <div class="rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-alabaster_grey-900 dark:bg-white/5 p-4 space-y-1">
+          <p class="text-xs text-graphite-600 dark:text-alabaster_grey-400">Masuk sebagai</p>
+          <p id="authUserEmail" class="font-display font-bold text-base truncate">-</p>
+        </div>
+        <div class="flex justify-end gap-2">
+          <button id="btnSignOut" type="button" class="w-full py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold">Keluar (Sign Out)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Konfirmasi Custom -->
+  <div id="confirmModal" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bento-card max-w-sm w-full p-6 space-y-4">
+      <h3 id="confirmTitle" class="font-display font-bold text-lg">Konfirmasi</h3>
+      <p id="confirmMessage" class="text-sm text-graphite-600 dark:text-alabaster_grey-400"></p>
+      <div class="flex justify-end gap-2">
+        <button id="confirmCancel" type="button" class="px-4 py-2 rounded-2xl text-sm font-medium hover:bg-black/5 dark:hover:bg-white/10">Batal</button>
+        <button id="confirmOk" type="button" class="px-4 py-2 rounded-2xl text-sm font-semibold bg-rose-600 hover:bg-rose-700 text-white">Ya, Lanjutkan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="fixed bottom-5 right-5 z-50 space-y-2 no-print"></div>
+
+  <!-- Env & Supabase SDK & App Logic -->
+  <script src="env.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js"></script>
+</body>
+
+</html>

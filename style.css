@@ -1,0 +1,278 @@
+/* ============================================================
+   STOCKPULSE — DESIGN SYSTEM (ADAPTED FROM ANGGER PORTFOLIO)
+   ============================================================ */
+html {
+  scroll-behavior: smooth;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  background-color: #f7f7f7;
+  color: #0b0b0b;
+  transition: background-color 0.4s ease, color 0.4s ease;
+  overflow-x: hidden;
+}
+
+.dark body {
+  background-color: #0b0b0b;
+  color: #f7f7f7;
+}
+
+a,
+button,
+.nav-item,
+.bento-card {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ============================================================
+   HERO BLEND & AMBIENT SHAPES
+   ============================================================ */
+.hero-blend {
+  position: relative;
+  overflow: hidden;
+  background-color: #f7f7f7;
+  transition: background-color 0.5s ease;
+}
+
+.dark .hero-blend {
+  background-color: #0c1617;
+}
+
+.hero-sky-base {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(180deg, #f7f7f7 0%, #e8f0ec 35%, #d3e7e8 70%, #a7ced1 100%);
+  transition: background 0.5s ease;
+}
+
+.dark .hero-sky-base {
+  background: linear-gradient(180deg, #0c1617 0%, #182c2d 30%, #284b63 65%, #30595b 100%);
+  filter: saturate(0.75) brightness(0.6);
+}
+
+.hero-shape {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  border-radius: 50%;
+  filter: blur(70px);
+  opacity: 0.55;
+  transition: opacity 0.5s ease;
+}
+
+.dark .hero-shape {
+  opacity: 0.35;
+}
+
+.shape-1 {
+  width: 420px;
+  height: 420px;
+  background: #a7ced1;
+  top: -140px;
+  left: -80px;
+}
+
+.shape-2 {
+  width: 360px;
+  height: 360px;
+  background: #95bbd4;
+  top: -100px;
+  right: -60px;
+}
+
+.shape-3 {
+  width: 300px;
+  height: 300px;
+  background: #7bb6b9;
+  bottom: -120px;
+  left: 35%;
+}
+
+.hero-soft-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: radial-gradient(ellipse 110% 80% at 50% 25%, rgba(247, 247, 247, 0) 40%, rgba(247, 247, 247, 0.45) 100%);
+}
+
+.dark .hero-soft-overlay {
+  background: radial-gradient(ellipse 110% 80% at 50% 25%, rgba(12, 22, 23, 0) 40%, rgba(12, 22, 23, 0.55) 100%);
+}
+
+.hero-bottom-fade {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 110px;
+  background: linear-gradient(to bottom, rgba(247, 247, 247, 0) 0%, #f7f7f7 100%);
+  pointer-events: none;
+  z-index: 3;
+  transition: background 0.5s ease;
+}
+
+.dark .hero-bottom-fade {
+  background: linear-gradient(to bottom, rgba(11, 11, 11, 0) 0%, #0b0b0b 100%);
+}
+
+.hero-blend-title {
+  font-family: 'Bricolage Grotesque', 'Instrument Serif', sans-serif;
+  font-weight: 700;
+  color: #0c1617;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  transition: color 0.4s ease;
+}
+
+.dark .hero-blend-title {
+  color: #ffffff;
+}
+
+.hero-blend-subtitle {
+  color: #284b63;
+  transition: color 0.4s ease;
+}
+
+.dark .hero-blend-subtitle {
+  color: #d3e7e8;
+}
+
+/* ============================================================
+   FLOATING NAVBAR
+   ============================================================ */
+.floating-nav {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #0b0b0b;
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid #e8e8e8;
+  box-shadow: 0 8px 30px rgba(40, 75, 99, 0.08);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  max-width: calc(100vw - 24px);
+}
+
+.dark .floating-nav {
+  color: #f7f7f7;
+  background: rgba(12, 22, 23, 0.75);
+  border: 1px solid rgba(211, 231, 232, 0.14);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.45);
+}
+
+.floating-nav.scrolled {
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 10px 36px rgba(40, 75, 99, 0.12);
+  top: 10px;
+}
+
+.dark .floating-nav.scrolled {
+  background: rgba(12, 22, 23, 0.94);
+}
+
+.floating-nav .nav-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 9999px;
+  transition: all 0.2s ease;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.floating-nav .nav-item:hover {
+  background: rgba(255, 255, 255, 0.9);
+  color: #3c6e71;
+}
+
+.dark .floating-nav .nav-item:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #a7ced1;
+}
+
+.floating-nav .nav-item.active {
+  background: #284b63;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(40, 75, 99, 0.22);
+}
+
+.dark .floating-nav .nav-item.active {
+  background: #3c6e71;
+  color: #ffffff;
+}
+
+/* ============================================================
+   BENTO CARDS & SURFACE STYLES
+   ============================================================ */
+.bento-card {
+  background: #ffffff;
+  border: 1px solid #e8e8e8;
+  border-radius: 26px;
+  box-shadow: 0 20px 50px -24px rgba(40, 75, 99, 0.16);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease, background-color 0.4s ease, border-color 0.4s ease;
+}
+
+.dark .bento-card {
+  background: #151f20;
+  border: 1px solid rgba(167, 206, 209, 0.12);
+  box-shadow: 0 24px 50px -24px rgba(0, 0, 0, 0.55);
+}
+
+.bento-kpi:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 28px 56px -22px rgba(40, 75, 99, 0.24);
+}
+
+.dark .bento-kpi:hover {
+  box-shadow: 0 28px 56px -22px rgba(0, 0, 0, 0.7);
+}
+
+/* ============================================================
+   ANIMATIONS & PRINT
+   ============================================================ */
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.toast-anim {
+  animation: toastIn 0.22s ease-out forwards;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0b0b0b !important;
+  }
+  .bento-card {
+    box-shadow: none !important;
+    border: 1px solid #d9d9d9 !important;
+    border-radius: 12px !important;
+  }
+}
