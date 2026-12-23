@@ -281,10 +281,16 @@
     if (!sb || !currentUser || !state.sessionId) return;
     const payload = mapLocalItemToDb(item, state.sessionId, currentUser.id);
     const { error } = await upsertItemsSafe([payload]);
+    const badge = document.getElementById('cloudStatusBadge');
     if (error) {
       console.error('Supabase upsert item error:', error);
-      showToast(`Gagal menyimpan: ${error.message}`, 'error');
+      if (badge) {
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Tersimpan Lokal (Cek SQL Supabase)';
+      }
     } else {
+      if (badge) {
+        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Tersinkron ke Supabase';
+      }
       await sb.from('opname_sessions')
         .update({ updated_at: new Date().toISOString() })
         .eq('id', state.sessionId);
