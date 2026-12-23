@@ -14,6 +14,18 @@
   let currentUser = null;
   let sessionsList = [];
   let authMode = 'SIGNIN'; // 'SIGNIN' | 'SIGNUP'
+  let allowGuestWorkspace = false;
+
+  function setWorkspaceVisible(visible) {
+    const nav = document.getElementById('floatingNav');
+    const header = document.querySelector('header.hero-blend');
+    const main = document.querySelector('main');
+    [nav, header, main].forEach(el => {
+      if (!el) return;
+      if (visible) el.classList.remove('hidden');
+      else el.classList.add('hidden');
+    });
+  }
 
   function todayIso() {
     return new Date().toISOString().slice(0, 10);
@@ -788,8 +800,14 @@
   }
 
   document.getElementById('btnAuthTrigger').onclick = () => authModal.classList.remove('hidden');
-  document.getElementById('closeAuthModal').onclick = () => authModal.classList.add('hidden');
-  document.getElementById('btnContinueGuest').onclick = () => authModal.classList.add('hidden');
+  document.getElementById('closeAuthModal').onclick = () => {
+    if (currentUser || allowGuestWorkspace) authModal.classList.add('hidden');
+  };
+  document.getElementById('btnContinueGuest').onclick = () => {
+    allowGuestWorkspace = true;
+    setWorkspaceVisible(true);
+    authModal.classList.add('hidden');
+  };
   tabSignIn.onclick = () => setAuthMode('SIGNIN');
   tabSignUp.onclick = () => setAuthMode('SIGNUP');
 
@@ -869,11 +887,13 @@
     if (!sb) return;
     await sb.auth.signOut();
     currentUser = null;
+    allowGuestWorkspace = false;
     sessionsList = [];
     state = loadLocalState();
     renderSessionSelect();
     updateCloudUI();
     renderAll();
+    setWorkspaceVisible(false);
     authModal.classList.remove('hidden');
     showToast('Berhasil keluar dari akun.', 'info');
   };
@@ -883,6 +903,7 @@
     renderAll();
 
     if (!sb) {
+      setWorkspaceVisible(false);
       authModal.classList.remove('hidden');
       return;
     }
@@ -891,9 +912,10 @@
     if (session?.user) {
       currentUser = session.user;
       updateCloudUI();
+      setWorkspaceVisible(true);
       await loadCloudSessions();
     } else {
-      // Belum login: langsung tampilkan pop-up card untuk login / buat akun
+      setWorkspaceVisible(false);
       authModal.classList.remove('hidden');
     }
 
@@ -903,6 +925,7 @@
       currentUser = nextUser;
       updateCloudUI();
       if (changed && currentUser) {
+        setWorkspaceVisible(true);
         authModal.classList.add('hidden');
         await loadCloudSessions();
       }
