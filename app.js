@@ -771,9 +771,30 @@
   const tabSignIn = document.getElementById('tabSignIn');
   const tabSignUp = document.getElementById('tabSignUp');
   const authSubmitBtn = document.getElementById('authSubmitBtn');
+  const authErrorBox = document.getElementById('authErrorBox');
   const authPendingNotice = document.getElementById('authPendingNotice');
   const authPendingText = document.getElementById('authPendingText');
   let pendingConfirmEmail = '';
+
+  function formatAuthError(msg) {
+    const m = String(msg || '');
+    if (/invalid login credentials/i.test(m)) {
+      return 'Email atau password salah, atau akun belum terdaftar. Jika belum punya akun, klik tab "Buat Akun Baru" di atas.';
+    }
+    if (/email not confirmed/i.test(m)) {
+      return 'Email belum dikonfirmasi. Cek inbox/spam kamu lalu klik link verifikasi.';
+    }
+    if (/user already registered/i.test(m)) {
+      return 'Email ini sudah terdaftar. Silakan klik tab "Masuk" untuk login.';
+    }
+    if (/password should be at least/i.test(m)) {
+      return 'Password minimal harus 6 karakter.';
+    }
+    if (/rate limit/i.test(m)) {
+      return 'Terlalu banyak percobaan. Tunggu beberapa saat lalu coba lagi.';
+    }
+    return m || 'Autentikasi gagal.';
+  }
 
   function getAuthRedirectUrl() {
     if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
@@ -784,6 +805,7 @@
 
   function setAuthMode(mode) {
     authMode = mode;
+    authErrorBox.classList.add('hidden');
     authPendingNotice.classList.add('hidden');
     if (mode === 'SIGNUP') {
       tabSignUp.className = 'flex-1 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-stormy_teal text-graphite-100 dark:text-white shadow-sm transition';
@@ -817,6 +839,7 @@
 
     authSubmitBtn.disabled = true;
     authSubmitBtn.textContent = 'Memproses...';
+    authErrorBox.classList.add('hidden');
     authPendingNotice.classList.add('hidden');
 
     try {
@@ -849,7 +872,10 @@
         authModal.classList.add('hidden');
       }
     } catch (err) {
-      showToast(err.message || 'Autentikasi gagal.', 'error');
+      const friendly = formatAuthError(err.message);
+      authErrorBox.textContent = friendly;
+      authErrorBox.classList.remove('hidden');
+      showToast(friendly, 'error');
     } finally {
       authSubmitBtn.disabled = false;
       authSubmitBtn.textContent = authMode === 'SIGNUP' ? 'Buat Akun Baru' : 'Masuk ke Akun';
