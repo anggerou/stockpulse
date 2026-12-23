@@ -92,7 +92,6 @@
     const badge = document.getElementById('cloudStatusBadge');
     const authDot = document.getElementById('authStatusDot');
     const authLabel = document.getElementById('authNavLabel');
-    const envWarning = document.getElementById('authEnvWarning');
     const formBox = document.getElementById('authFormContainer');
     const profileBox = document.getElementById('authProfileContainer');
     const userEmailEl = document.getElementById('authUserEmail');
@@ -101,13 +100,11 @@
       badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Mode Lokal';
       authDot.className = 'w-2 h-2 rounded-full bg-amber-500';
       authLabel.textContent = 'Mode Lokal';
-      envWarning.classList.remove('hidden');
       formBox.classList.remove('hidden');
       profileBox.classList.add('hidden');
       return;
     }
 
-    envWarning.classList.add('hidden');
     if (currentUser) {
       badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Tersinkron ke Supabase';
       authDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
