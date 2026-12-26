@@ -32,6 +32,10 @@ create table if not exists public.opname_items (
 );
 
 alter table public.opname_items add column if not exists item_date text not null default '';
+alter table public.opname_items add column if not exists note text not null default '';
+alter table public.opname_items add column if not exists monthly jsonb not null default '[]'::jsonb;
+alter table public.opname_items add column if not exists updated_at timestamptz not null default now();
+alter table public.opname_sessions add column if not exists updated_at timestamptz not null default now();
 
 -- 3. Index untuk performa query per user & per sesi
 create index if not exists idx_opname_sessions_user_id on public.opname_sessions(user_id);
@@ -84,3 +88,6 @@ drop policy if exists "Users can delete own items" on public.opname_items;
 create policy "Users can delete own items"
   on public.opname_items for delete
   using (auth.uid() = user_id);
+
+-- 6. Muat ulang schema cache PostgREST agar kolom baru langsung dikenali
+notify pgrst, 'reload schema';

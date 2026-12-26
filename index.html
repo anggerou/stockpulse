@@ -106,10 +106,11 @@
       <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-5">
         <div class="space-y-2">
           <div class="flex flex-wrap items-center gap-2">
-            <span id="cloudStatusBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/80 dark:bg-white/10 text-yale_blue dark:text-stormy_teal-800 border border-alabaster_grey-700 dark:border-white/15 backdrop-blur">
+            <button id="cloudStatusBadge" type="button" title="Klik untuk melihat status sinkronisasi akun"
+              class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/80 dark:bg-white/10 text-yale_blue dark:text-stormy_teal-800 border border-alabaster_grey-700 dark:border-white/15 backdrop-blur hover:bg-white dark:hover:bg-white/15 transition cursor-pointer">
               <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
               Mode Lokal
-            </span>
+            </button>
             <span id="sessionDateText" class="text-xs font-medium px-3 py-1 rounded-full bg-white/60 dark:bg-white/10 text-graphite-600 dark:text-stormy_teal-800"></span>
           </div>
 
@@ -304,9 +305,18 @@
         <div class="rounded-2xl border border-alabaster_grey-700 dark:border-white/15 bg-alabaster_grey-900 dark:bg-white/5 p-4 space-y-1">
           <p class="text-xs text-graphite-600 dark:text-alabaster_grey-400">Masuk sebagai</p>
           <p id="authUserEmail" class="font-display font-bold text-base truncate">-</p>
+          <p id="authSyncInfo" class="text-xs text-graphite-600 dark:text-alabaster_grey-400 pt-1">Memori akun siap digunakan.</p>
         </div>
-        <div class="flex justify-end gap-2">
-          <button id="btnSignOut" type="button" class="w-full py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold">Keluar (Sign Out)</button>
+        <div id="authSyncErrorBox" class="hidden text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-3 space-y-1">
+          <p class="font-semibold">Sebagian data tersimpan lokal &amp; menunggu sinkronisasi ke cloud:</p>
+          <p id="authSyncErrorText" class="break-words opacity-90"></p>
+        </div>
+        <div class="flex flex-col gap-2">
+          <button id="btnSyncNow" type="button" class="w-full py-2.5 rounded-2xl bg-yale_blue hover:bg-yale_blue-400 dark:bg-stormy_teal dark:hover:bg-stormy_teal-400 text-white text-sm font-semibold transition flex items-center justify-center gap-2">
+            <span class="material-symbols-rounded text-[18px]">sync</span>
+            <span id="btnSyncNowLabel">Sinkronkan Sekarang</span>
+          </button>
+          <button id="btnSignOut" type="button" class="w-full py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition">Keluar (Sign Out)</button>
         </div>
       </div>
     </div>

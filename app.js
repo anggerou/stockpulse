@@ -1,5 +1,8 @@
 (function () {
-  const STORAGE_KEY = 'stockpulse_opname_v3';
+  const LEGACY_STORAGE_KEY = 'stockpulse_opname_v3';
+  const GUEST_STORAGE_KEY = 'stockpulse_guest_v1';
+  const USER_STORAGE_PREFIX = 'stockpulse_user_v1:';
+  const EMAIL_MAP_KEY = 'stockpulse_email_map_v1';
   const THEME_KEY = 'stockpulse_theme';
 
   // ============================================================
@@ -12,9 +15,20 @@
   const sb = isSupabaseConfigured ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 
   let currentUser = null;
+  let userStore = null;
   let sessionsList = [];
   let authMode = 'SIGNIN'; // 'SIGNIN' | 'SIGNUP'
   let allowGuestWorkspace = false;
+
+  // Auth & sync coordination guards
+  let loadedUserId = null;
+  let activeLoadPromise = null;
+  let flushPromise = null;
+  let flushTimer = null;
+  let retryAttempt = 0;
+  let isSigningOut = false;
+  let isSyncing = false;
+  const missingItemColumns = new Set();
 
   function setWorkspaceVisible(visible) {
     const nav = document.getElementById('floatingNav');
@@ -31,6 +45,15 @@
     return new Date().toISOString().slice(0, 10);
   }
 
+  function normalizeEmail(email) {
+    return String(email || '').trim().toLowerCase();
+  }
+
+  function isValidUuid(value) {
+    return typeof value === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+  }
+
   function cryptoId() {
     if (window.crypto && typeof window.crypto.randomUUID === 'function') {
       return window.crypto.randomUUID();
@@ -42,52 +65,374 @@
     });
   }
 
+  function cloneItem(item) {
+    const phys = item.physicalQty === null || item.physicalQty === undefined || item.physicalQty === ''
+      ? null
+      : Number(item.physicalQty);
+    return {
+      id: isValidUuid(item.id) ? item.id : cryptoId(),
+      name: String(item.name || ''),
+      systemQty: Math.max(0, Number(item.systemQty || 0)),
+      physicalQty: Number.isNaN(phys) ? null : phys,
+      itemDate: item.itemDate || todayIso(),
+      note: normalizeKeterangan(item.note, phys),
+      updatedAt: item.updatedAt || new Date().toISOString()
+    };
+  }
+
   function createSampleItems() {
     const today = todayIso();
+    const now = new Date().toISOString();
     return [
-      { id: cryptoId(), name: 'Kopi Arabica Gayo 250g', systemQty: 40, physicalQty: 35, itemDate: today, note: 'Masih Ada' },
-      { id: cryptoId(), name: 'Tisu Gulung Jumbo', systemQty: 25, physicalQty: 0, itemDate: today, note: 'Habis' },
-      { id: cryptoId(), name: 'Gelas Kertas 8oz (50pcs)', systemQty: 30, physicalQty: null, itemDate: today, note: 'Masih Ada' }
+      { id: cryptoId(), name: 'Kopi Arabica Gayo 250g', systemQty: 40, physicalQty: 35, itemDate: today, note: 'Masih Ada', updatedAt: now },
+      { id: cryptoId(), name: 'Tisu Gulung Jumbo', systemQty: 25, physicalQty: 0, itemDate: today, note: 'Habis', updatedAt: now },
+      { id: cryptoId(), name: 'Gelas Kertas 8oz (50pcs)', systemQty: 30, physicalQty: null, itemDate: today, note: 'Masih Ada', updatedAt: now }
     ];
   }
 
-  let state = loadLocalState();
-  let filters = { search: '', status: 'ALL' };
-  let confirmCallback = null;
+  function isUntouchedSampleItems(items) {
+    if (!Array.isArray(items) || items.length !== 3) return false;
+    const sig = items.map(i => `${i.name}|${i.systemQty}|${i.physicalQty ?? ''}|${i.note}`).sort().join(';;');
+    const expected = [
+      'Gelas Kertas 8oz (50pcs)|30||Masih Ada',
+      'Kopi Arabica Gayo 250g|40|35|Masih Ada',
+      'Tisu Gulung Jumbo|25|0|Habis'
+    ].sort().join(';;');
+    return sig === expected;
+  }
 
   function defaultState() {
     return {
       sessionId: cryptoId(),
       sessionTitle: 'Stock Opname',
       createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       items: createSampleItems()
     };
   }
 
-  function loadLocalState() {
+  // ============================================================
+  // SAFE LOCALSTORAGE HELPERS (GUEST & PER-USER ISOLATED)
+  // ============================================================
+  function readJson(key) {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return defaultState();
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed.items)) return defaultState();
-      return parsed;
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      return JSON.parse(raw);
     } catch (err) {
-      console.error('Gagal memuat data lokal:', err);
-      return defaultState();
+      console.error(`Gagal membaca storage (${key}):`, err);
+      return null;
     }
   }
 
+  function writeJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (err) {
+      console.error(`Gagal menyimpan storage (${key}):`, err);
+      return false;
+    }
+  }
+
+  function loadEmailMap() {
+    const map = readJson(EMAIL_MAP_KEY);
+    return map && typeof map === 'object' ? map : {};
+  }
+
+  function saveEmailMapping(email, userId) {
+    const norm = normalizeEmail(email);
+    if (!norm || !userId) return;
+    const map = loadEmailMap();
+    if (map[norm] !== userId) {
+      map[norm] = userId;
+      writeJson(EMAIL_MAP_KEY, map);
+    }
+  }
+
+  function createEmptyUserStore(userId, email) {
+    return {
+      version: 1,
+      userId,
+      email: normalizeEmail(email),
+      activeSessionId: null,
+      sessions: {},
+      pendingOps: [],
+      lastSyncedAt: null,
+      lastSyncError: null,
+      legacyMigrated: false
+    };
+  }
+
+  function sanitizeSessionSnapshot(sess) {
+    if (!sess || typeof sess !== 'object') return null;
+    const id = isValidUuid(sess.id || sess.sessionId) ? (sess.id || sess.sessionId) : cryptoId();
+    const createdAt = sess.createdAt || sess.created_at || new Date().toISOString();
+    const updatedAt = sess.updatedAt || sess.updated_at || createdAt;
+    const items = Array.isArray(sess.items) ? sess.items.map(cloneItem) : [];
+    return {
+      id,
+      title: String(sess.title || sess.sessionTitle || 'Stock Opname').trim() || 'Stock Opname',
+      createdAt,
+      updatedAt,
+      items
+    };
+  }
+
+  function loadUserStore(userId, email) {
+    const normEmail = normalizeEmail(email);
+    const key = USER_STORAGE_PREFIX + userId;
+    let store = readJson(key);
+
+    // Fallback: if Supabase recreated a userId for the exact same email, reuse only matching-email cache
+    if (!store && normEmail) {
+      const map = loadEmailMap();
+      const prevUserId = map[normEmail];
+      if (prevUserId && prevUserId !== userId) {
+        const prevStore = readJson(USER_STORAGE_PREFIX + prevUserId);
+        if (prevStore && normalizeEmail(prevStore.email) === normEmail) {
+          store = { ...prevStore, userId, email: normEmail };
+        }
+      }
+    }
+
+    if (!store || typeof store !== 'object') {
+      store = createEmptyUserStore(userId, normEmail);
+    }
+
+    store.version = 1;
+    store.userId = userId;
+    store.email = normEmail || store.email || '';
+    if (!store.sessions || typeof store.sessions !== 'object') store.sessions = {};
+    if (!Array.isArray(store.pendingOps)) store.pendingOps = [];
+    if (typeof store.legacyMigrated !== 'boolean') store.legacyMigrated = false;
+
+    // Normalize existing cached sessions & ensure valid UUIDs
+    const cleanSessions = {};
+    for (const [sid, rawSess] of Object.entries(store.sessions)) {
+      const clean = sanitizeSessionSnapshot({ ...rawSess, id: rawSess?.id || sid });
+      if (clean) cleanSessions[clean.id] = clean;
+    }
+    store.sessions = cleanSessions;
+
+    saveEmailMapping(store.email, userId);
+    writeJson(key, store);
+    return store;
+  }
+
+  function saveUserStore(store = userStore) {
+    if (!store || !store.userId) return;
+    writeJson(USER_STORAGE_PREFIX + store.userId, store);
+  }
+
+  function loadLegacyState() {
+    const parsed = readJson(LEGACY_STORAGE_KEY);
+    if (!parsed || !Array.isArray(parsed.items)) return null;
+    return {
+      sessionId: isValidUuid(parsed.sessionId) ? parsed.sessionId : cryptoId(),
+      sessionTitle: String(parsed.sessionTitle || 'Stock Opname').trim() || 'Stock Opname',
+      createdAt: parsed.createdAt || new Date().toISOString(),
+      updatedAt: parsed.updatedAt || parsed.createdAt || new Date().toISOString(),
+      items: parsed.items.map(cloneItem)
+    };
+  }
+
+  function loadGuestState() {
+    const guest = readJson(GUEST_STORAGE_KEY);
+    if (guest && Array.isArray(guest.items)) {
+      return {
+        sessionId: isValidUuid(guest.sessionId) ? guest.sessionId : cryptoId(),
+        sessionTitle: String(guest.sessionTitle || 'Stock Opname').trim() || 'Stock Opname',
+        createdAt: guest.createdAt || new Date().toISOString(),
+        updatedAt: guest.updatedAt || guest.createdAt || new Date().toISOString(),
+        items: guest.items.map(cloneItem)
+      };
+    }
+    const legacy = loadLegacyState();
+    if (legacy) {
+      writeJson(GUEST_STORAGE_KEY, legacy);
+      return legacy;
+    }
+    return defaultState();
+  }
+
+  function saveGuestState(nextState) {
+    writeJson(GUEST_STORAGE_KEY, nextState);
+  }
+
+  let state = loadGuestState();
+  let filters = { search: '', status: 'ALL' };
+  let confirmCallback = null;
+  let confirmCancelCallback = null;
+
+  function saveActiveStateToStore() {
+    const now = new Date().toISOString();
+    state.updatedAt = now;
+
+    if (currentUser && userStore && userStore.userId === currentUser.id && state.sessionId) {
+      userStore.activeSessionId = state.sessionId;
+      userStore.sessions[state.sessionId] = {
+        id: state.sessionId,
+        title: state.sessionTitle || 'Stock Opname',
+        createdAt: state.createdAt || now,
+        updatedAt: now,
+        items: state.items.map(cloneItem)
+      };
+      saveUserStore(userStore);
+      const listEntry = sessionsList.find(s => s.id === state.sessionId);
+      if (listEntry) {
+        listEntry.title = state.sessionTitle || 'Stock Opname';
+        listEntry.updated_at = now;
+      }
+      return;
+    }
+
+    saveGuestState(state);
+  }
+
+  // Backward-compatible alias used across handlers
   function saveLocalState() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (err) {
-      console.error('Gagal menyimpan data lokal:', err);
-    }
+    saveActiveStateToStore();
   }
 
   // ============================================================
-  // SUPABASE CLOUD SYNC
+  // PERSISTENT SYNC QUEUE (OUTBOX) PER USER
   // ============================================================
+  function enqueueOp(store, opEntry) {
+    if (!store) return;
+    if (!Array.isArray(store.pendingOps)) store.pendingOps = [];
+    const entry = {
+      ...opEntry,
+      opId: opEntry.opId || cryptoId(),
+      ts: opEntry.ts || Date.now()
+    };
+
+    if (entry.op === 'upsert_session') {
+      store.pendingOps = store.pendingOps.filter(
+        o => !(o.op === 'upsert_session' && o.sessionId === entry.sessionId)
+      );
+      store.pendingOps.push(entry);
+    } else if (entry.op === 'upsert_item' && entry.item) {
+      const cleanItem = cloneItem(entry.item);
+      store.pendingOps = store.pendingOps.filter(
+        o => !((o.op === 'upsert_item' || o.op === 'delete_item') && o.itemId === cleanItem.id)
+      );
+      store.pendingOps.push({ ...entry, itemId: cleanItem.id, item: cleanItem });
+    } else if (entry.op === 'delete_item') {
+      store.pendingOps = store.pendingOps.filter(
+        o => !((o.op === 'upsert_item' || o.op === 'delete_item') && o.itemId === entry.itemId)
+      );
+      store.pendingOps.push(entry);
+    } else if (entry.op === 'clear_session_items') {
+      store.pendingOps = store.pendingOps.filter(
+        o => !((o.op === 'upsert_item' || o.op === 'delete_item' || o.op === 'clear_session_items') && o.sessionId === entry.sessionId)
+      );
+      store.pendingOps.push(entry);
+    }
+    saveUserStore(store);
+  }
+
+  function removeCompletedOpIds(store, completedIds) {
+    if (!store || !completedIds || completedIds.size === 0) return;
+    store.pendingOps = (store.pendingOps || []).filter(o => !completedIds.has(o.opId));
+    saveUserStore(store);
+  }
+
+  function applyPendingOpsToItems(baseItems, sessionId, pendingOps) {
+    let result = (baseItems || []).map(cloneItem);
+    for (const op of (pendingOps || [])) {
+      if (op.sessionId !== sessionId) continue;
+      if (op.op === 'clear_session_items') {
+        result = [];
+      } else if (op.op === 'delete_item') {
+        result = result.filter(it => it.id !== op.itemId);
+      } else if (op.op === 'upsert_item' && op.item) {
+        const clean = cloneItem(op.item);
+        const idx = result.findIndex(it => it.id === clean.id);
+        if (idx !== -1) result[idx] = clean;
+        else result.unshift(clean);
+      }
+    }
+    return result;
+  }
+
+  function mergeSessionsWithPending(cloudSessions, store) {
+    const map = new Map();
+    for (const s of (cloudSessions || [])) {
+      map.set(s.id, {
+        id: s.id,
+        title: s.title || 'Stock Opname',
+        created_at: s.created_at || new Date().toISOString(),
+        updated_at: s.updated_at || s.created_at || new Date().toISOString()
+      });
+    }
+    for (const op of (store?.pendingOps || [])) {
+      if (op.op === 'upsert_session' && op.sessionId) {
+        const existing = map.get(op.sessionId);
+        map.set(op.sessionId, {
+          id: op.sessionId,
+          title: op.title || existing?.title || 'Stock Opname',
+          created_at: op.createdAt || existing?.created_at || new Date().toISOString(),
+          updated_at: op.updatedAt || new Date().toISOString()
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+    );
+  }
+
+  function enqueueSessionUpsert(sessionId, title, createdAt, updatedAt) {
+    if (!currentUser || !userStore || !sessionId) return;
+    enqueueOp(userStore, {
+      op: 'upsert_session',
+      sessionId,
+      title: title || 'Stock Opname',
+      createdAt: createdAt || new Date().toISOString(),
+      updatedAt: updatedAt || new Date().toISOString()
+    });
+  }
+
+  function enqueueItemUpsert(item, sessionId = state.sessionId) {
+    if (!currentUser || !userStore || !sessionId || !item) return;
+    enqueueOp(userStore, {
+      op: 'upsert_item',
+      sessionId,
+      item
+    });
+  }
+
+  function enqueueItemDelete(itemId, sessionId = state.sessionId) {
+    if (!currentUser || !userStore || !sessionId || !itemId) return;
+    enqueueOp(userStore, {
+      op: 'delete_item',
+      sessionId,
+      itemId
+    });
+  }
+
+  function enqueueClearSessionItems(sessionId = state.sessionId) {
+    if (!currentUser || !userStore || !sessionId) return;
+    enqueueOp(userStore, {
+      op: 'clear_session_items',
+      sessionId
+    });
+  }
+
+  // ============================================================
+  // SUPABASE CLOUD SYNC & UI STATUS
+  // ============================================================
+  function formatRelativeTime(iso) {
+    if (!iso) return '';
+    try {
+      return new Date(iso).toLocaleString('id-ID', {
+        day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'
+      });
+    } catch {
+      return '';
+    }
+  }
+
   function updateCloudUI() {
     const badge = document.getElementById('cloudStatusBadge');
     const authDot = document.getElementById('authStatusDot');
@@ -95,29 +440,76 @@
     const formBox = document.getElementById('authFormContainer');
     const profileBox = document.getElementById('authProfileContainer');
     const userEmailEl = document.getElementById('authUserEmail');
+    const syncInfoEl = document.getElementById('authSyncInfo');
+    const syncErrorBox = document.getElementById('authSyncErrorBox');
+    const syncErrorText = document.getElementById('authSyncErrorText');
+    const btnSyncNow = document.getElementById('btnSyncNow');
+    const btnSyncNowLabel = document.getElementById('btnSyncNowLabel');
 
     if (!isSupabaseConfigured) {
-      badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Mode Lokal';
-      authDot.className = 'w-2 h-2 rounded-full bg-amber-500';
-      authLabel.textContent = 'Mode Lokal';
-      formBox.classList.remove('hidden');
-      profileBox.classList.add('hidden');
+      if (badge) badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Mode Lokal';
+      if (authDot) authDot.className = 'w-2 h-2 rounded-full bg-amber-500';
+      if (authLabel) authLabel.textContent = 'Mode Lokal';
+      if (formBox) formBox.classList.remove('hidden');
+      if (profileBox) profileBox.classList.add('hidden');
       return;
     }
 
     if (currentUser) {
-      badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Tersinkron ke Supabase';
-      authDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
-      authLabel.textContent = currentUser.email.split('@')[0];
-      formBox.classList.add('hidden');
-      profileBox.classList.remove('hidden');
-      userEmailEl.textContent = currentUser.email;
+      const pendingCount = userStore?.pendingOps?.length || 0;
+      const lastError = userStore?.lastSyncError || null;
+      const lastSynced = formatRelativeTime(userStore?.lastSyncedAt);
+
+      if (isSyncing) {
+        if (badge) badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse"></span> Menyinkronkan...';
+        if (authDot) authDot.className = 'w-2 h-2 rounded-full bg-sky-500 animate-pulse';
+      } else if (pendingCount > 0) {
+        if (badge) badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> ${pendingCount} Tersimpan Lokal (Menunggu Sinkron)`;
+        if (authDot) authDot.className = 'w-2 h-2 rounded-full bg-amber-500';
+      } else {
+        if (badge) badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Tersinkron ke Cloud';
+        if (authDot) authDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+      }
+
+      if (authLabel) authLabel.textContent = (currentUser.email || '').split('@')[0] || 'Akun';
+      if (formBox) formBox.classList.add('hidden');
+      if (profileBox) profileBox.classList.remove('hidden');
+      if (userEmailEl) userEmailEl.textContent = currentUser.email || '-';
+
+      if (syncInfoEl) {
+        if (isSyncing) {
+          syncInfoEl.textContent = 'Sedang menyinkronkan data ke Supabase...';
+        } else if (pendingCount > 0) {
+          syncInfoEl.textContent = `${pendingCount} perubahan tersimpan aman di memori akun ini${lastSynced ? ` · Sinkron terakhir: ${lastSynced}` : ''}`;
+        } else if (lastSynced) {
+          syncInfoEl.textContent = `Semua data tersinkron · Terakhir: ${lastSynced}`;
+        } else {
+          syncInfoEl.textContent = 'Memori akun siap digunakan.';
+        }
+      }
+
+      if (syncErrorBox && syncErrorText) {
+        if (pendingCount > 0 && lastError) {
+          syncErrorText.textContent = lastError;
+          syncErrorBox.classList.remove('hidden');
+        } else if (pendingCount > 0 && !navigator.onLine) {
+          syncErrorText.textContent = 'Perangkat sedang offline. Perubahan akan dikirim otomatis saat koneksi kembali.';
+          syncErrorBox.classList.remove('hidden');
+        } else {
+          syncErrorBox.classList.add('hidden');
+        }
+      }
+
+      if (btnSyncNow && btnSyncNowLabel) {
+        btnSyncNow.disabled = isSyncing;
+        btnSyncNowLabel.textContent = isSyncing ? 'Menyinkronkan...' : 'Sinkronkan Sekarang';
+      }
     } else {
-      badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span> Belum Masuk';
-      authDot.className = 'w-2 h-2 rounded-full bg-sky-500';
-      authLabel.textContent = 'Masuk';
-      formBox.classList.remove('hidden');
-      profileBox.classList.add('hidden');
+      if (badge) badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span> Belum Masuk';
+      if (authDot) authDot.className = 'w-2 h-2 rounded-full bg-sky-500';
+      if (authLabel) authLabel.textContent = 'Masuk';
+      if (formBox) formBox.classList.remove('hidden');
+      if (profileBox) profileBox.classList.add('hidden');
     }
   }
 
@@ -134,61 +526,349 @@
       id: row.id,
       name: row.name,
       systemQty: Number(row.system_qty || 0),
-      physicalQty: phys,
+      physicalQty: Number.isNaN(phys) ? null : phys,
       itemDate: row.item_date || dateFromLoc || (row.created_at ? String(row.created_at).slice(0, 10) : todayIso()),
-      note: normalizeKeterangan(row.note, phys)
+      note: normalizeKeterangan(row.note, phys),
+      updatedAt: row.updated_at || row.created_at || new Date().toISOString()
     };
   }
 
   function mapLocalItemToDb(item, sessionId, userId) {
-    const dateStr = item.itemDate || todayIso();
+    const clean = cloneItem(item);
+    const dateStr = clean.itemDate || todayIso();
     return {
-      id: item.id,
+      id: clean.id,
       session_id: sessionId,
       user_id: userId,
-      sku: item.id.slice(0, 8).toUpperCase(),
-      name: item.name,
+      sku: clean.id.slice(0, 8).toUpperCase(),
+      name: clean.name,
       category: 'Umum',
       location: dateStr,
-      system_qty: Number(item.systemQty || 0),
-      physical_qty: item.physicalQty === null || item.physicalQty === '' ? null : Number(item.physicalQty),
+      system_qty: Math.round(Number(clean.systemQty || 0)),
+      physical_qty: clean.physicalQty === null || clean.physicalQty === '' ? null : Math.round(Number(clean.physicalQty)),
       price: 0,
-      note: normalizeKeterangan(item.note, item.physicalQty),
+      note: normalizeKeterangan(clean.note, clean.physicalQty),
       item_date: dateStr,
       monthly: [],
-      updated_at: new Date().toISOString()
+      updated_at: clean.updatedAt || new Date().toISOString()
     };
   }
 
-  let hasItemDateCol = true;
+  function stripMissingColumns(rows) {
+    if (missingItemColumns.size === 0) return rows;
+    return rows.map(row => {
+      const copy = { ...row };
+      for (const col of missingItemColumns) {
+        delete copy[col];
+      }
+      return copy;
+    });
+  }
+
+  function extractMissingColumnName(error) {
+    const msg = `${error?.message || ''} ${error?.details || ''}`;
+    const m1 = msg.match(/Could not find the '([^']+)' column/i);
+    if (m1) return m1[1];
+    const m2 = msg.match(/column ["']?([a-zA-Z0-9_]+)["']? of relation/i);
+    if (m2) return m2[1];
+    if (/item_date/i.test(msg) && /schema cache|PGRST204/i.test(`${msg} ${error?.code || ''}`)) {
+      return 'item_date';
+    }
+    return null;
+  }
+
+  function isForeignKeyError(error) {
+    return error?.code === '23503' || /foreign key|23503|opname_items_session_id_fkey/i.test(error?.message || '');
+  }
+
+  function isAuthExpiredError(error) {
+    return error?.status === 401 || error?.code === 'PGRST301' || /jwt expired|invalid jwt/i.test(error?.message || '');
+  }
+
+  function formatSyncError(error) {
+    if (!error) return null;
+    const code = error.code ? `[${error.code}] ` : '';
+    const msg = error.message || String(error);
+    if (/row-level security|42501/i.test(`${code}${msg}`)) {
+      return `${code}Izin database ditolak (RLS). Pastikan supabase-schema.sql sudah dijalankan di Supabase SQL Editor.`;
+    }
+    if (/relation .* does not exist|42P01|PGRST205/i.test(`${code}${msg}`)) {
+      return `${code}Tabel Supabase belum dibuat. Jalankan supabase-schema.sql di Supabase SQL Editor.`;
+    }
+    if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+      return 'Tidak dapat menghubungi Supabase (cek koneksi internet).';
+    }
+    return `${code}${msg}`;
+  }
+
+  async function upsertSessionRecord(sessionObj) {
+    if (!sb || !currentUser || !sessionObj?.id) return { error: null };
+    const payload = {
+      id: sessionObj.id,
+      user_id: currentUser.id,
+      title: sessionObj.title || 'Stock Opname',
+      updated_at: sessionObj.updatedAt || new Date().toISOString()
+    };
+
+    let { error } = await sb.from('opname_sessions').upsert(payload, { onConflict: 'id' });
+    if (error && isAuthExpiredError(error)) {
+      const { error: refErr } = await sb.auth.refreshSession();
+      if (!refErr) {
+        ({ error } = await sb.from('opname_sessions').upsert(payload, { onConflict: 'id' }));
+      }
+    }
+    return { error };
+  }
 
   async function upsertItemsSafe(rows) {
     if (!sb || !currentUser || !rows || rows.length === 0) return { error: null };
-    const cleanRows = hasItemDateCol ? rows : rows.map(({ item_date, ...rest }) => rest);
-    let { error } = await sb.from('opname_items').upsert(cleanRows);
 
-    if (error && /item_date|schema cache|PGRST204/i.test(error.message || '')) {
-      hasItemDateCol = false;
-      const fallbackRows = rows.map(({ item_date, ...rest }) => rest);
-      ({ error } = await sb.from('opname_items').upsert(fallbackRows));
+    let refreshedAuth = false;
+    let ensuredSessions = false;
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const cleanRows = stripMissingColumns(rows);
+      const { error } = await sb.from('opname_items').upsert(cleanRows, { onConflict: 'id' });
+      if (!error) return { error: null };
+
+      if (isAuthExpiredError(error) && !refreshedAuth) {
+        refreshedAuth = true;
+        const { error: refErr } = await sb.auth.refreshSession();
+        if (!refErr) continue;
+      }
+
+      const missingCol = extractMissingColumnName(error);
+      if (missingCol && missingCol !== 'id' && missingCol !== 'session_id' && missingCol !== 'user_id' && !missingItemColumns.has(missingCol)) {
+        missingItemColumns.add(missingCol);
+        continue;
+      }
+
+      if (isForeignKeyError(error) && !ensuredSessions) {
+        ensuredSessions = true;
+        const uniqueSessionIds = [...new Set(rows.map(r => r.session_id).filter(Boolean))];
+        for (const sid of uniqueSessionIds) {
+          const cached = userStore?.sessions?.[sid];
+          const fromList = sessionsList.find(s => s.id === sid);
+          const { error: sessErr } = await upsertSessionRecord({
+            id: sid,
+            title: cached?.title || fromList?.title || state.sessionTitle || 'Stock Opname',
+            updatedAt: new Date().toISOString()
+          });
+          if (sessErr) return { error: sessErr };
+        }
+        continue;
+      }
+
+      return { error };
     }
 
-    if (error && /foreign key|23503|opname_items_session_id_fkey/i.test(error.message || '')) {
-      await sb.from('opname_sessions').upsert({
-        id: state.sessionId,
-        user_id: currentUser.id,
-        title: state.sessionTitle || 'Stock Opname',
-        updated_at: new Date().toISOString()
-      });
-      const retryRows = hasItemDateCol ? rows : rows.map(({ item_date, ...rest }) => rest);
-      ({ error } = await sb.from('opname_items').upsert(retryRows));
+    return { error: new Error('Gagal menyinkronkan item setelah beberapa percobaan.') };
+  }
+
+  function scheduleFlushPendingOps(delayMs = 150) {
+    if (!sb || !currentUser || !userStore) return;
+    if (flushTimer) clearTimeout(flushTimer);
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      flushPendingOps();
+    }, delayMs);
+  }
+
+  function scheduleRetryFlush() {
+    if (!sb || !currentUser || !userStore || !userStore.pendingOps?.length) return;
+    if (!navigator.onLine) return;
+    const delays = [5000, 15000, 30000, 60000];
+    const delay = delays[Math.min(retryAttempt, delays.length - 1)];
+    retryAttempt++;
+    scheduleFlushPendingOps(delay);
+  }
+
+  async function flushPendingOps({ silent = false, showSuccessToast = false } = {}) {
+    if (!sb || !currentUser || !userStore) return { ok: true, remaining: 0, error: null };
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
     }
 
-    return { error };
+    // If a flush is already running, wait for it, then re-check if new ops queued mid-flight
+    if (flushPromise) {
+      await flushPromise;
+      if (!userStore || !userStore.pendingOps?.length) {
+        return { ok: true, remaining: 0, error: null };
+      }
+    }
+
+    const activeStore = userStore;
+    const activeUserId = currentUser.id;
+    if (!activeStore.pendingOps || activeStore.pendingOps.length === 0) {
+      activeStore.lastSyncError = null;
+      saveUserStore(activeStore);
+      updateCloudUI();
+      return { ok: true, remaining: 0, error: null };
+    }
+
+    if (!navigator.onLine) {
+      updateCloudUI();
+      return { ok: false, remaining: activeStore.pendingOps.length, error: 'Offline' };
+    }
+
+    isSyncing = true;
+    updateCloudUI();
+
+    flushPromise = (async () => {
+      let lastError = null;
+      const completedIds = new Set();
+      const failedSessionIds = new Set();
+
+      try {
+        // Snapshot in FIFO order
+        const snapshot = [...activeStore.pendingOps];
+
+        // 1) Process session upserts FIRST so FK constraints always pass
+        const sessionOps = snapshot.filter(o => o.op === 'upsert_session');
+        for (const op of sessionOps) {
+          if (!currentUser || currentUser.id !== activeUserId) break;
+          const { error } = await upsertSessionRecord({
+            id: op.sessionId,
+            title: op.title,
+            updatedAt: op.updatedAt
+          });
+          if (error) {
+            console.error('Supabase upsert session error:', error);
+            lastError = formatSyncError(error);
+            failedSessionIds.add(op.sessionId);
+          } else {
+            completedIds.add(op.opId);
+          }
+        }
+
+        // 2) Process clear / delete / item upserts in FIFO order, batching consecutive upserts per session
+        const dataOps = snapshot.filter(o => o.op !== 'upsert_session');
+        let i = 0;
+        const touchedSessions = new Set();
+
+        while (i < dataOps.length) {
+          if (!currentUser || currentUser.id !== activeUserId) break;
+          const op = dataOps[i];
+          if (failedSessionIds.has(op.sessionId)) {
+            i++;
+            continue;
+          }
+
+          if (op.op === 'clear_session_items') {
+            const { error } = await sb
+              .from('opname_items')
+              .delete()
+              .eq('session_id', op.sessionId)
+              .eq('user_id', activeUserId);
+            if (error) {
+              console.error('Supabase clear session items error:', error);
+              lastError = formatSyncError(error);
+              failedSessionIds.add(op.sessionId);
+            } else {
+              completedIds.add(op.opId);
+              touchedSessions.add(op.sessionId);
+            }
+            i++;
+            continue;
+          }
+
+          if (op.op === 'delete_item') {
+            const { error } = await sb
+              .from('opname_items')
+              .delete()
+              .eq('id', op.itemId)
+              .eq('user_id', activeUserId);
+            if (error) {
+              console.error('Supabase delete item error:', error);
+              lastError = formatSyncError(error);
+            } else {
+              completedIds.add(op.opId);
+              touchedSessions.add(op.sessionId);
+            }
+            i++;
+            continue;
+          }
+
+          if (op.op === 'upsert_item') {
+            const batchOps = [];
+            while (
+              i < dataOps.length &&
+              dataOps[i].op === 'upsert_item' &&
+              dataOps[i].sessionId === op.sessionId &&
+              !failedSessionIds.has(dataOps[i].sessionId)
+            ) {
+              batchOps.push(dataOps[i]);
+              i++;
+            }
+            const rows = batchOps.map(b => mapLocalItemToDb(b.item, b.sessionId, activeUserId));
+            const { error } = await upsertItemsSafe(rows);
+            if (error) {
+              console.error('Supabase upsert item batch error:', error);
+              lastError = formatSyncError(error);
+              failedSessionIds.add(op.sessionId);
+            } else {
+              batchOps.forEach(b => completedIds.add(b.opId));
+              touchedSessions.add(op.sessionId);
+            }
+            continue;
+          }
+
+          i++;
+        }
+
+        // Update session timestamps for sessions that changed successfully
+        for (const sid of touchedSessions) {
+          if (!currentUser || currentUser.id !== activeUserId) break;
+          await sb
+            .from('opname_sessions')
+            .update({ updated_at: new Date().toISOString() })
+            .eq('id', sid)
+            .eq('user_id', activeUserId);
+        }
+
+        if (activeStore && activeStore.userId === activeUserId) {
+          removeCompletedOpIds(activeStore, completedIds);
+          if (completedIds.size > 0 && activeStore.pendingOps.length === 0) {
+            activeStore.lastSyncedAt = new Date().toISOString();
+            activeStore.lastSyncError = null;
+            retryAttempt = 0;
+            if (showSuccessToast) showToast('Semua data berhasil disinkronkan ke cloud.', 'success');
+          } else if (lastError) {
+            activeStore.lastSyncError = lastError;
+            if (!silent) showToast(lastError, 'warn');
+            scheduleRetryFlush();
+          } else if (activeStore.pendingOps.length === 0) {
+            activeStore.lastSyncedAt = new Date().toISOString();
+            activeStore.lastSyncError = null;
+            retryAttempt = 0;
+          }
+          saveUserStore(activeStore);
+        }
+      } catch (err) {
+        console.error('Flush queue exception:', err);
+        lastError = formatSyncError(err);
+        if (activeStore && activeStore.userId === activeUserId) {
+          activeStore.lastSyncError = lastError;
+          saveUserStore(activeStore);
+        }
+        scheduleRetryFlush();
+      } finally {
+        isSyncing = false;
+        flushPromise = null;
+        updateCloudUI();
+      }
+
+      const remaining = activeStore?.pendingOps?.length || 0;
+      return { ok: remaining === 0 && !lastError, remaining, error: lastError };
+    })();
+
+    return flushPromise;
   }
 
   function renderSessionSelect() {
     const sel = document.getElementById('sessionSelect');
+    if (!sel) return;
     if (!currentUser || sessionsList.length === 0) {
       sel.classList.add('hidden');
       return;
@@ -199,111 +879,321 @@
     ).join('');
   }
 
-  async function loadCloudSessions() {
-    if (!sb || !currentUser) return;
-    const { data: sessions, error } = await sb
-      .from('opname_sessions')
-      .select('*')
-      .order('updated_at', { ascending: false });
-
-    if (error) {
-      console.error('Supabase load sessions error:', error);
-      showToast('Gagal memuat data dari Supabase.', 'error');
+  function maybeOfferLegacyMigration() {
+    if (!currentUser || !userStore || userStore.legacyMigrated) return;
+    const legacy = loadLegacyState();
+    if (!legacy || !legacy.items.length || isUntouchedSampleItems(legacy.items)) {
+      userStore.legacyMigrated = true;
+      saveUserStore(userStore);
       return;
     }
 
-    if (!sessions || sessions.length === 0) {
-      // User baru: buatkan workspace awal yang siap pakai
-      const newSessionId = cryptoId();
-      const { data: created, error: createErr } = await sb
-        .from('opname_sessions')
-        .insert({ id: newSessionId, user_id: currentUser.id, title: 'Stock Opname' })
-        .select()
-        .single();
+    // Check if legacy items aren't already in the current session
+    const existingIds = new Set(state.items.map(i => i.id));
+    const missingItems = legacy.items.filter(i => !existingIds.has(i.id));
+    if (missingItems.length === 0) {
+      userStore.legacyMigrated = true;
+      saveUserStore(userStore);
+      return;
+    }
 
-      if (createErr) {
-        console.error(createErr);
-        showToast('Gagal menyiapkan workspace baru.', 'error');
-        return;
+    openConfirm(
+      'Pulihkan Data Lokal Sebelumnya?',
+      `Ditemukan ${missingItems.length} barang tersimpan lokal dari sesi sebelumnya di browser ini. Gabungkan ke akun ${currentUser.email}?`,
+      () => {
+        if (!currentUser || !userStore) return;
+        const merged = [...missingItems.map(cloneItem), ...state.items];
+        state.items = merged;
+        if (isUntouchedSampleItems(state.items.slice(missingItems.length))) {
+          state.items = missingItems.map(cloneItem);
+        }
+        userStore.legacyMigrated = true;
+        saveActiveStateToStore();
+        enqueueSessionUpsert(state.sessionId, state.sessionTitle, state.createdAt, state.updatedAt);
+        state.items.forEach(it => enqueueItemUpsert(it, state.sessionId));
+        renderAll();
+        updateCloudUI();
+        scheduleFlushPendingOps(50);
+        showToast(`${missingItems.length} barang berhasil digabungkan ke akun.`, 'success');
+      },
+      () => {
+        if (!userStore) return;
+        userStore.legacyMigrated = true;
+        saveUserStore(userStore);
       }
-
-      const starterItems = createSampleItems().map(it => mapLocalItemToDb(it, created.id, currentUser.id));
-      await upsertItemsSafe(starterItems);
-      sessionsList = [created];
-      await selectCloudSession(created.id);
-      return;
-    }
-
-    sessionsList = sessions;
-    await selectCloudSession(sessions[0].id);
+    );
   }
 
-  async function selectCloudSession(sessionId) {
-    if (!sb || !currentUser) return;
-    const sess = sessionsList.find(s => s.id === sessionId);
-    if (!sess) return;
+  function applyCachedSessionToState(sessionId) {
+    if (!userStore || !sessionId) return false;
+    const cached = userStore.sessions?.[sessionId];
+    if (!cached) return false;
+    state = {
+      sessionId: cached.id,
+      sessionTitle: cached.title || 'Stock Opname',
+      createdAt: cached.createdAt || new Date().toISOString(),
+      updatedAt: cached.updatedAt || cached.createdAt || new Date().toISOString(),
+      items: applyPendingOpsToItems(cached.items || [], cached.id, userStore.pendingOps)
+    };
+    userStore.activeSessionId = cached.id;
+    saveUserStore(userStore);
+    return true;
+  }
+
+  async function selectCloudSession(sessionId, { preferCloud = true } = {}) {
+    if (!currentUser || !userStore || !sessionId) return;
+    const sessMeta = sessionsList.find(s => s.id === sessionId);
+    const cached = userStore.sessions?.[sessionId];
+
+    // Show cached session immediately so UI never flashes blank/sample data
+    if (cached) {
+      applyCachedSessionToState(sessionId);
+      renderSessionSelect();
+      renderAll();
+    } else if (sessMeta) {
+      state = {
+        sessionId: sessMeta.id,
+        sessionTitle: sessMeta.title || 'Stock Opname',
+        createdAt: sessMeta.created_at || new Date().toISOString(),
+        updatedAt: sessMeta.updated_at || sessMeta.created_at || new Date().toISOString(),
+        items: applyPendingOpsToItems([], sessMeta.id, userStore.pendingOps)
+      };
+      userStore.activeSessionId = sessMeta.id;
+      saveUserStore(userStore);
+      renderSessionSelect();
+      renderAll();
+    }
+
+    if (!preferCloud || !sb || !isValidUuid(sessionId)) return;
 
     const { data: items, error } = await sb
       .from('opname_items')
       .select('*')
       .eq('session_id', sessionId)
+      .eq('user_id', currentUser.id)
       .order('created_at', { ascending: false });
 
     if (error) {
-      console.error(error);
-      showToast('Gagal memuat daftar barang.', 'error');
+      console.error('Supabase load items error:', error);
+      userStore.lastSyncError = formatSyncError(error);
+      saveUserStore(userStore);
+      updateCloudUI();
+      if (!cached) showToast('Gagal memuat daftar barang dari cloud. Menampilkan cache lokal.', 'warn');
       return;
     }
 
+    // Ignore stale response if user switched session or logged out mid-request
+    if (!currentUser || !userStore || userStore.activeSessionId !== sessionId) return;
+
+    const cloudItems = (items || []).map(mapDbItemToLocal);
+    const mergedItems = applyPendingOpsToItems(cloudItems, sessionId, userStore.pendingOps);
+    const pendingTitleOp = (userStore.pendingOps || []).find(
+      o => o.op === 'upsert_session' && o.sessionId === sessionId
+    );
+    const title = pendingTitleOp?.title || sessMeta?.title || cached?.title || 'Stock Opname';
+    const createdAt = sessMeta?.created_at || cached?.createdAt || new Date().toISOString();
+    const updatedAt = pendingTitleOp?.updatedAt || sessMeta?.updated_at || cached?.updatedAt || createdAt;
+
     state = {
-      sessionId: sess.id,
-      sessionTitle: sess.title,
-      createdAt: sess.created_at,
-      items: (items || []).map(mapDbItemToLocal)
+      sessionId,
+      sessionTitle: title,
+      createdAt,
+      updatedAt,
+      items: mergedItems
     };
+
+    userStore.sessions[sessionId] = {
+      id: sessionId,
+      title,
+      createdAt,
+      updatedAt,
+      items: mergedItems.map(cloneItem)
+    };
+    if ((userStore.pendingOps || []).length === 0) {
+      userStore.lastSyncedAt = new Date().toISOString();
+      userStore.lastSyncError = null;
+    }
+    saveUserStore(userStore);
+
     renderSessionSelect();
     renderAll();
+    updateCloudUI();
   }
 
-  async function syncSessionTitleToCloud() {
-    if (!sb || !currentUser || !state.sessionId) return;
-    const { error } = await sb
-      .from('opname_sessions')
-      .update({ title: state.sessionTitle, updated_at: new Date().toISOString() })
-      .eq('id', state.sessionId);
-    if (error) console.error(error);
-    const s = sessionsList.find(x => x.id === state.sessionId);
-    if (s) s.title = state.sessionTitle;
-    renderSessionSelect();
-  }
-
-  async function syncItemUpsert(item) {
-    if (!sb || !currentUser || !state.sessionId) return;
-    const payload = mapLocalItemToDb(item, state.sessionId, currentUser.id);
-    const { error } = await upsertItemsSafe([payload]);
-    const badge = document.getElementById('cloudStatusBadge');
-    if (error) {
-      console.error('Supabase upsert item error:', error);
-      if (badge) {
-        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Tersimpan Lokal (Cek SQL Supabase)';
-      }
-    } else {
-      if (badge) {
-        badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Tersinkron ke Supabase';
-      }
-      await sb.from('opname_sessions')
-        .update({ updated_at: new Date().toISOString() })
-        .eq('id', state.sessionId);
-    }
-  }
-
-  async function syncItemDelete(itemId) {
+  async function loadCloudSessions() {
     if (!sb || !currentUser) return;
-    const { error } = await sb.from('opname_items').delete().eq('id', itemId);
-    if (error) {
-      console.error('Supabase delete item error:', error);
-      showToast('Gagal menghapus barang di Supabase.', 'error');
+    const activeUserId = currentUser.id;
+    userStore = loadUserStore(activeUserId, currentUser.email);
+
+    // Hydrate immediately from per-user cache so user sees their own data right away
+    const cachedSessions = Object.values(userStore.sessions || {}).map(s => ({
+      id: s.id,
+      title: s.title,
+      created_at: s.createdAt,
+      updated_at: s.updatedAt
+    }));
+    if (cachedSessions.length > 0) {
+      sessionsList = cachedSessions.sort((a, b) =>
+        String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+      );
+      const targetId = userStore.sessions[userStore.activeSessionId]
+        ? userStore.activeSessionId
+        : sessionsList[0].id;
+      applyCachedSessionToState(targetId);
+      renderSessionSelect();
+      renderAll();
     }
+    updateCloudUI();
+
+    // Flush any unsynced changes from BEFORE logout BEFORE pulling from Supabase
+    if (userStore.pendingOps.length > 0) {
+      await flushPendingOps({ silent: true });
+    }
+
+    if (!currentUser || currentUser.id !== activeUserId) return;
+
+    const { data: sessions, error } = await sb
+      .from('opname_sessions')
+      .select('*')
+      .eq('user_id', activeUserId)
+      .order('updated_at', { ascending: false });
+
+    if (!currentUser || currentUser.id !== activeUserId) return;
+
+    if (error) {
+      console.error('Supabase load sessions error:', error);
+      userStore.lastSyncError = formatSyncError(error);
+      saveUserStore(userStore);
+      updateCloudUI();
+
+      // Fall back to per-user cache (never reset!)
+      if (cachedSessions.length === 0) {
+        const fresh = defaultState();
+        state = fresh;
+        saveActiveStateToStore();
+        sessionsList = [{ id: fresh.sessionId, title: fresh.sessionTitle, created_at: fresh.createdAt, updated_at: fresh.updatedAt }];
+        enqueueSessionUpsert(fresh.sessionId, fresh.sessionTitle, fresh.createdAt, fresh.updatedAt);
+        fresh.items.forEach(it => enqueueItemUpsert(it, fresh.sessionId));
+        renderSessionSelect();
+        renderAll();
+      }
+      showToast('Koneksi cloud bermasalah. Menampilkan data akun dari memori lokal.', 'warn');
+      maybeOfferLegacyMigration();
+      return;
+    }
+
+    const cloudSessions = sessions || [];
+
+    if (cloudSessions.length === 0) {
+      // IMPORTANT: Never wipe/reset if this email/account already has cached sessions locally!
+      const localList = Object.values(userStore.sessions || {});
+      if (localList.length > 0) {
+        localList.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+        sessionsList = localList.map(s => ({
+          id: s.id,
+          title: s.title,
+          created_at: s.createdAt,
+          updated_at: s.updatedAt
+        }));
+        // Re-enqueue local sessions & items so they upload to Supabase reliably
+        for (const s of localList) {
+          enqueueSessionUpsert(s.id, s.title, s.createdAt, s.updatedAt);
+          for (const it of (s.items || [])) {
+            enqueueItemUpsert(it, s.id);
+          }
+        }
+        const targetId = userStore.sessions[userStore.activeSessionId]
+          ? userStore.activeSessionId
+          : sessionsList[0].id;
+        applyCachedSessionToState(targetId);
+        renderSessionSelect();
+        renderAll();
+        updateCloudUI();
+        await flushPendingOps({ silent: true });
+        maybeOfferLegacyMigration();
+        return;
+      }
+
+      // Truly brand-new user with zero cloud AND zero local account history
+      const starterState = defaultState();
+      state = starterState;
+      sessionsList = [{
+        id: starterState.sessionId,
+        title: starterState.sessionTitle,
+        created_at: starterState.createdAt,
+        updated_at: starterState.updatedAt
+      }];
+      saveActiveStateToStore();
+      enqueueSessionUpsert(starterState.sessionId, starterState.sessionTitle, starterState.createdAt, starterState.updatedAt);
+      starterState.items.forEach(it => enqueueItemUpsert(it, starterState.sessionId));
+      renderSessionSelect();
+      renderAll();
+      updateCloudUI();
+      await flushPendingOps({ silent: true });
+      maybeOfferLegacyMigration();
+      return;
+    }
+
+    // Cloud has sessions — merge safely with any pending local-only sessions
+    sessionsList = mergeSessionsWithPending(cloudSessions, userStore);
+
+    // Keep last active session when user logs back in
+    const preferredSessionId = sessionsList.some(s => s.id === userStore.activeSessionId)
+      ? userStore.activeSessionId
+      : sessionsList[0].id;
+
+    await selectCloudSession(preferredSessionId, { preferCloud: true });
+
+    // If there are still pending ops (e.g., transient error), retry softly
+    if (userStore.pendingOps.length > 0) {
+      scheduleRetryFlush();
+    }
+    maybeOfferLegacyMigration();
+  }
+
+  async function activateUserWorkspace(user, { forceReload = false } = {}) {
+    if (!user || !user.id) return;
+    if (!forceReload && loadedUserId === user.id && activeLoadPromise === null) {
+      return;
+    }
+    if (activeLoadPromise && loadedUserId === user.id) {
+      return activeLoadPromise;
+    }
+
+    currentUser = user;
+    loadedUserId = user.id;
+    userStore = loadUserStore(user.id, user.email);
+    setWorkspaceVisible(true);
+    authModal.classList.add('hidden');
+    updateCloudUI();
+
+    activeLoadPromise = loadCloudSessions().finally(() => {
+      activeLoadPromise = null;
+      updateCloudUI();
+    });
+    return activeLoadPromise;
+  }
+
+  function syncSessionTitleToCloud() {
+    if (!currentUser || !userStore || !state.sessionId) return;
+    enqueueSessionUpsert(state.sessionId, state.sessionTitle, state.createdAt, state.updatedAt);
+    updateCloudUI();
+    renderSessionSelect();
+    scheduleFlushPendingOps(250);
+  }
+
+  function syncItemUpsert(item) {
+    if (!currentUser || !userStore || !state.sessionId) return;
+    enqueueItemUpsert(item, state.sessionId);
+    updateCloudUI();
+    scheduleFlushPendingOps(250);
+  }
+
+  function syncItemDelete(itemId) {
+    if (!currentUser || !userStore || !state.sessionId) return;
+    enqueueItemDelete(itemId, state.sessionId);
+    updateCloudUI();
+    scheduleFlushPendingOps(150);
   }
 
   // ============================================================
@@ -333,18 +1223,20 @@
       el.style.opacity = '0';
       el.style.transition = 'opacity 0.2s ease';
       setTimeout(() => el.remove(), 220);
-    }, 2600);
+    }, 2800);
   }
 
-  function openConfirm(title, message, onOk) {
+  function openConfirm(title, message, onOk, onCancel = null) {
     document.getElementById('confirmTitle').textContent = title;
     document.getElementById('confirmMessage').textContent = message;
     confirmCallback = onOk;
+    confirmCancelCallback = onCancel;
     document.getElementById('confirmModal').classList.remove('hidden');
   }
 
   function closeConfirm() {
     confirmCallback = null;
+    confirmCancelCallback = null;
     document.getElementById('confirmModal').classList.add('hidden');
   }
 
@@ -416,25 +1308,25 @@
           <td class="py-3.5 px-4 text-center font-semibold">${Number(item.systemQty)}</td>
           <td class="py-3.5 px-4">
             <div class="flex items-center justify-center gap-1.5">
-              <button type="button" data-step="${item.id}" data-delta="-1" class="w-8 h-8 rounded-xl border border-alabaster_grey-700 dark:border-white/15 hover:bg-alabaster_grey-800 dark:hover:bg-white/10 flex items-center justify-center no-print"><span class="material-symbols-rounded text-[16px]">remove</span></button>
-              <input type="number" min="0" data-phys-input="${item.id}" value="${physDisplay}" placeholder="—" class="w-16 text-center py-1.5 rounded-xl border border-alabaster_grey-700 dark:border-white/20 bg-transparent focus:border-stormy_teal focus:outline-none text-sm font-bold" />
-              <button type="button" data-step="${item.id}" data-delta="1" class="w-8 h-8 rounded-xl border border-alabaster_grey-700 dark:border-white/15 hover:bg-alabaster_grey-800 dark:hover:bg-white/10 flex items-center justify-center no-print"><span class="material-symbols-rounded text-[16px]">add</span></button>
+              <button type="button" data-step="${escapeHtml(item.id)}" data-delta="-1" class="w-8 h-8 rounded-xl border border-alabaster_grey-700 dark:border-white/15 hover:bg-alabaster_grey-800 dark:hover:bg-white/10 flex items-center justify-center no-print"><span class="material-symbols-rounded text-[16px]">remove</span></button>
+              <input type="number" min="0" data-phys-input="${escapeHtml(item.id)}" value="${physDisplay}" placeholder="—" class="w-16 text-center py-1.5 rounded-xl border border-alabaster_grey-700 dark:border-white/20 bg-transparent focus:border-stormy_teal focus:outline-none text-sm font-bold" />
+              <button type="button" data-step="${escapeHtml(item.id)}" data-delta="1" class="w-8 h-8 rounded-xl border border-alabaster_grey-700 dark:border-white/15 hover:bg-alabaster_grey-800 dark:hover:bg-white/10 flex items-center justify-center no-print"><span class="material-symbols-rounded text-[16px]">add</span></button>
             </div>
           </td>
           <td class="py-3.5 px-4 text-center">
-            <input type="date" data-date-input="${item.id}" value="${escapeHtml(item.itemDate || todayIso())}"
+            <input type="date" data-date-input="${escapeHtml(item.id)}" value="${escapeHtml(item.itemDate || todayIso())}"
               class="px-2.5 py-1.5 rounded-xl border border-alabaster_grey-700 dark:border-white/15 bg-transparent text-xs font-medium focus:border-stormy_teal focus:outline-none" />
           </td>
           <td class="py-3.5 px-4 text-center">
-            <select data-ket-select="${item.id}"
+            <select data-ket-select="${escapeHtml(item.id)}"
               class="px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer focus:outline-none ${ketBadgeCls}">
               <option value="Masih Ada" ${ket === 'Masih Ada' ? 'selected' : ''}>Masih Ada</option>
               <option value="Habis" ${ket === 'Habis' ? 'selected' : ''}>Habis</option>
             </select>
           </td>
           <td class="py-3.5 px-5 text-right whitespace-nowrap no-print">
-            <button type="button" data-edit="${item.id}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold hover:bg-alabaster_grey-800 dark:hover:bg-white/10 mr-1"><span class="material-symbols-rounded text-[15px]">edit</span>Edit</button>
-            <button type="button" data-del="${item.id}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"><span class="material-symbols-rounded text-[15px]">delete</span>Hapus</button>
+            <button type="button" data-edit="${escapeHtml(item.id)}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold hover:bg-alabaster_grey-800 dark:hover:bg-white/10 mr-1"><span class="material-symbols-rounded text-[15px]">edit</span>Edit</button>
+            <button type="button" data-del="${escapeHtml(item.id)}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"><span class="material-symbols-rounded text-[15px]">delete</span>Hapus</button>
           </td>
         </tr>`;
     }).join('');
@@ -450,7 +1342,7 @@
         <div class="bento-card p-4 space-y-3">
           <div class="flex items-start justify-between gap-2">
             <div class="font-bold text-base">${escapeHtml(item.name)}</div>
-            <select data-ket-select="${item.id}" class="px-3 py-1 rounded-full text-xs font-semibold border ${ketBadgeCls}">
+            <select data-ket-select="${escapeHtml(item.id)}" class="px-3 py-1 rounded-full text-xs font-semibold border ${ketBadgeCls}">
               <option value="Masih Ada" ${ket === 'Masih Ada' ? 'selected' : ''}>Masih Ada</option>
               <option value="Habis" ${ket === 'Habis' ? 'selected' : ''}>Habis</option>
             </select>
@@ -463,20 +1355,20 @@
             </div>
             <div>
               <div class="text-graphite-600 dark:text-alabaster_grey-400">Tanggal</div>
-              <input type="date" data-date-input="${item.id}" value="${escapeHtml(item.itemDate || todayIso())}"
+              <input type="date" data-date-input="${escapeHtml(item.id)}" value="${escapeHtml(item.itemDate || todayIso())}"
                 class="mt-0.5 bg-transparent font-semibold text-xs focus:outline-none" />
             </div>
           </div>
 
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5">
-              <button type="button" data-step="${item.id}" data-delta="-1" class="w-9 h-9 rounded-xl border border-alabaster_grey-700 dark:border-white/15 flex items-center justify-center"><span class="material-symbols-rounded text-[16px]">remove</span></button>
-              <input type="number" min="0" data-phys-input="${item.id}" value="${physDisplay}" placeholder="Qty SO" class="w-20 h-9 text-center rounded-xl border border-alabaster_grey-700 dark:border-white/20 bg-transparent font-bold text-sm" />
-              <button type="button" data-step="${item.id}" data-delta="1" class="w-9 h-9 rounded-xl border border-alabaster_grey-700 dark:border-white/15 flex items-center justify-center"><span class="material-symbols-rounded text-[16px]">add</span></button>
+              <button type="button" data-step="${escapeHtml(item.id)}" data-delta="-1" class="w-9 h-9 rounded-xl border border-alabaster_grey-700 dark:border-white/15 flex items-center justify-center"><span class="material-symbols-rounded text-[16px]">remove</span></button>
+              <input type="number" min="0" data-phys-input="${escapeHtml(item.id)}" value="${physDisplay}" placeholder="Qty SO" class="w-20 h-9 text-center rounded-xl border border-alabaster_grey-700 dark:border-white/20 bg-transparent font-bold text-sm" />
+              <button type="button" data-step="${escapeHtml(item.id)}" data-delta="1" class="w-9 h-9 rounded-xl border border-alabaster_grey-700 dark:border-white/15 flex items-center justify-center"><span class="material-symbols-rounded text-[16px]">add</span></button>
             </div>
             <div class="flex items-center gap-1">
-              <button type="button" data-edit="${item.id}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-alabaster_grey-800 dark:bg-white/10"><span class="material-symbols-rounded text-[15px]">edit</span>Edit</button>
-              <button type="button" data-del="${item.id}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400"><span class="material-symbols-rounded text-[15px]">delete</span>Hapus</button>
+              <button type="button" data-edit="${escapeHtml(item.id)}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-alabaster_grey-800 dark:bg-white/10"><span class="material-symbols-rounded text-[15px]">edit</span>Edit</button>
+              <button type="button" data-del="${escapeHtml(item.id)}" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400"><span class="material-symbols-rounded text-[15px]">delete</span>Hapus</button>
             </div>
           </div>
         </div>`;
@@ -498,6 +1390,7 @@
       item.physicalQty = Number.isNaN(parsed) ? null : parsed;
       item.note = item.physicalQty === 0 ? 'Habis' : 'Masih Ada';
     }
+    item.updatedAt = new Date().toISOString();
     saveLocalState();
     syncItemUpsert(item);
     renderAll();
@@ -559,6 +1452,7 @@
       try {
         const lines = String(reader.result).split(/\r?\n/).filter(l => l.trim());
         if (lines.length < 2) return showToast('File CSV kosong.', 'warn');
+        const now = new Date().toISOString();
         const imported = [];
         for (let i = 1; i < lines.length; i++) {
           const cols = lines[i].match(/(".*?"|[^",\s]+)(?=\s*,|\s*$)/g) || lines[i].split(',');
@@ -569,17 +1463,19 @@
             id: cryptoId(),
             name: clean[0],
             systemQty: Math.max(0, Number(clean[1] || 0)),
-            physicalQty: phys,
+            physicalQty: Number.isNaN(phys) ? null : phys,
             itemDate: clean[3] || todayIso(),
-            note: normalizeKeterangan(clean[4], phys)
+            note: normalizeKeterangan(clean[4], phys),
+            updatedAt: now
           });
         }
         if (imported.length === 0) return showToast('Tidak ada baris valid untuk diimport.', 'warn');
         state.items = [...imported, ...state.items];
         saveLocalState();
-        if (sb && currentUser && state.sessionId) {
-          const rows = imported.map(it => mapLocalItemToDb(it, state.sessionId, currentUser.id));
-          await upsertItemsSafe(rows);
+        if (currentUser && userStore && state.sessionId) {
+          imported.forEach(it => enqueueItemUpsert(it, state.sessionId));
+          updateCloudUI();
+          scheduleFlushPendingOps(50);
         }
         renderAll();
         showToast(`${imported.length} barang berhasil diimport.`, 'success');
@@ -600,6 +1496,28 @@
     else nav.classList.remove('scrolled');
   }, { passive: true });
 
+  window.addEventListener('online', () => {
+    if (currentUser && userStore?.pendingOps?.length) {
+      retryAttempt = 0;
+      flushPendingOps({ silent: true, showSuccessToast: true });
+    }
+    updateCloudUI();
+  });
+
+  window.addEventListener('offline', () => {
+    updateCloudUI();
+  });
+
+  window.addEventListener('beforeunload', () => {
+    saveActiveStateToStore();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && currentUser && userStore?.pendingOps?.length) {
+      flushPendingOps({ silent: true });
+    }
+  });
+
   document.getElementById('btnThemeToggle').addEventListener('click', () => {
     const isDark = document.documentElement.classList.toggle('dark');
     localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
@@ -612,7 +1530,8 @@
   });
 
   document.getElementById('sessionSelect').addEventListener('change', (e) => {
-    selectCloudSession(e.target.value);
+    saveActiveStateToStore();
+    selectCloudSession(e.target.value, { preferCloud: true });
   });
 
   document.getElementById('searchInput').addEventListener('input', (e) => {
@@ -678,6 +1597,7 @@
       const item = state.items.find(i => i.id === dateInput.dataset.dateInput);
       if (!item) return;
       item.itemDate = dateInput.value || todayIso();
+      item.updatedAt = new Date().toISOString();
       saveLocalState();
       syncItemUpsert(item);
       return;
@@ -688,6 +1608,7 @@
       const item = state.items.find(i => i.id === ketSelect.dataset.ketSelect);
       if (!item) return;
       item.note = ketSelect.value;
+      item.updatedAt = new Date().toISOString();
       saveLocalState();
       syncItemUpsert(item);
       renderAll();
@@ -699,29 +1620,32 @@
     const id = document.getElementById('editItemId').value;
     const rawAkhir = document.getElementById('inputQtyAkhir').value;
     const phys = rawAkhir === '' ? null : Math.max(0, Math.floor(Number(rawAkhir)));
+    const now = new Date().toISOString();
 
     const payload = {
       name: document.getElementById('inputName').value.trim(),
       systemQty: Math.max(0, Math.floor(Number(document.getElementById('inputQtyAwal').value || 0))),
       physicalQty: phys,
       itemDate: document.getElementById('inputTanggal').value || todayIso(),
-      note: document.getElementById('inputKeterangan').value
+      note: document.getElementById('inputKeterangan').value,
+      updatedAt: now
     };
 
     if (id) {
       const idx = state.items.findIndex(i => i.id === id);
       if (idx !== -1) {
         state.items[idx] = { ...state.items[idx], ...payload };
+        saveLocalState();
         syncItemUpsert(state.items[idx]);
       }
       showToast('Barang diperbarui.', 'success');
     } else {
       const newItem = { id: cryptoId(), ...payload };
       state.items.unshift(newItem);
+      saveLocalState();
       syncItemUpsert(newItem);
       showToast('Barang ditambahkan.', 'success');
     }
-    saveLocalState();
     closeItemModal();
     renderAll();
   });
@@ -738,25 +1662,27 @@
   document.addEventListener('click', () => moreMenu.classList.add('hidden'));
 
   document.getElementById('menuNewSession').onclick = () => {
-    openConfirm('Buat Sesi Baru', 'Mulai sesi stock opname baru?', async () => {
-      if (sb && currentUser) {
-        const newId = cryptoId();
-        const title = `Stock Opname ${new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}`;
-        const { data: created, error } = await sb
-          .from('opname_sessions')
-          .insert({ id: newId, user_id: currentUser.id, title })
-          .select()
-          .single();
-        if (error) return showToast('Gagal membuat sesi baru.', 'error');
-        sessionsList.unshift(created);
-        await selectCloudSession(created.id);
-        showToast('Sesi baru siap digunakan.', 'success');
-      } else {
-        state = { sessionId: cryptoId(), sessionTitle: 'Stock Opname Baru', createdAt: new Date().toISOString(), items: [] };
-        saveLocalState();
-        renderAll();
-        showToast('Sesi baru dimulai.', 'success');
+    openConfirm('Buat Sesi Baru', 'Mulai sesi stock opname baru?', () => {
+      const now = new Date().toISOString();
+      const newId = cryptoId();
+      const title = currentUser
+        ? `Stock Opname ${new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}`
+        : 'Stock Opname Baru';
+
+      saveActiveStateToStore();
+      state = { sessionId: newId, sessionTitle: title, createdAt: now, updatedAt: now, items: [] };
+      saveLocalState();
+
+      if (currentUser && userStore) {
+        sessionsList.unshift({ id: newId, title, created_at: now, updated_at: now });
+        enqueueSessionUpsert(newId, title, now, now);
+        renderSessionSelect();
+        updateCloudUI();
+        scheduleFlushPendingOps(50);
       }
+
+      renderAll();
+      showToast('Sesi baru siap digunakan.', 'success');
     });
   };
 
@@ -768,35 +1694,44 @@
   document.getElementById('menuPrint').onclick = () => window.print();
 
   document.getElementById('menuResetDemo').onclick = () => {
-    openConfirm('Muat Data Contoh', 'Isi daftar dengan data contoh?', async () => {
+    openConfirm('Muat Data Contoh', 'Isi daftar dengan data contoh?', () => {
       const demoItems = createSampleItems();
-      if (sb && currentUser && state.sessionId) {
-        await sb.from('opname_items').delete().eq('session_id', state.sessionId);
-        await upsertItemsSafe(demoItems.map(i => mapLocalItemToDb(i, state.sessionId, currentUser.id)));
-      }
       state.items = demoItems;
       saveLocalState();
+      if (currentUser && userStore && state.sessionId) {
+        enqueueClearSessionItems(state.sessionId);
+        demoItems.forEach(i => enqueueItemUpsert(i, state.sessionId));
+        updateCloudUI();
+        scheduleFlushPendingOps(50);
+      }
       renderAll();
       showToast('Data contoh dimuat.', 'info');
     });
   };
 
   document.getElementById('menuClearAll').onclick = () => {
-    openConfirm('Kosongkan Daftar', 'Hapus semua barang pada sesi ini?', async () => {
-      if (sb && currentUser && state.sessionId) {
-        await sb.from('opname_items').delete().eq('session_id', state.sessionId);
-      }
+    openConfirm('Kosongkan Daftar', 'Hapus semua barang pada sesi ini?', () => {
       state.items = [];
       saveLocalState();
+      if (currentUser && userStore && state.sessionId) {
+        enqueueClearSessionItems(state.sessionId);
+        updateCloudUI();
+        scheduleFlushPendingOps(50);
+      }
       renderAll();
       showToast('Daftar dikosongkan.', 'warn');
     });
   };
 
-  document.getElementById('confirmCancel').onclick = closeConfirm;
-  document.getElementById('confirmOk').onclick = () => {
-    if (typeof confirmCallback === 'function') confirmCallback();
+  document.getElementById('confirmCancel').onclick = () => {
+    const cancelCb = confirmCancelCallback;
     closeConfirm();
+    if (typeof cancelCb === 'function') cancelCb();
+  };
+  document.getElementById('confirmOk').onclick = () => {
+    const okCb = confirmCallback;
+    closeConfirm();
+    if (typeof okCb === 'function') okCb();
   };
 
   // ============================================================
@@ -853,13 +1788,25 @@
     }
   }
 
-  document.getElementById('btnAuthTrigger').onclick = () => authModal.classList.remove('hidden');
+  function openAuthModal() {
+    updateCloudUI();
+    authModal.classList.remove('hidden');
+  }
+
+  document.getElementById('btnAuthTrigger').onclick = openAuthModal;
+  const cloudBadge = document.getElementById('cloudStatusBadge');
+  if (cloudBadge) cloudBadge.onclick = openAuthModal;
+
   document.getElementById('closeAuthModal').onclick = () => {
     if (currentUser || allowGuestWorkspace) authModal.classList.add('hidden');
   };
   document.getElementById('btnContinueGuest').onclick = () => {
     allowGuestWorkspace = true;
+    state = loadGuestState();
     setWorkspaceVisible(true);
+    renderSessionSelect();
+    renderAll();
+    updateCloudUI();
     authModal.classList.add('hidden');
   };
   tabSignIn.onclick = () => setAuthMode('SIGNIN');
@@ -884,9 +1831,10 @@
           : { email, password };
         const { data, error } = await sb.auth.signUp(signUpPayload);
         if (error) throw error;
-        if (data.session) {
+        if (data.session?.user) {
           showToast('Akun dibuat & siap digunakan!', 'success');
           authModal.classList.add('hidden');
+          await activateUserWorkspace(data.session.user, { forceReload: true });
         } else {
           pendingConfirmEmail = email;
           authPendingText.textContent = `Email konfirmasi dikirim ke ${email}. Cek inbox/spam lalu klik link verifikasi.`;
@@ -894,7 +1842,7 @@
           showToast('Cek email untuk konfirmasi akun.', 'info');
         }
       } else {
-        const { error } = await sb.auth.signInWithPassword({ email, password });
+        const { data, error } = await sb.auth.signInWithPassword({ email, password });
         if (error) {
           if (/email not confirmed/i.test(error.message)) {
             pendingConfirmEmail = email;
@@ -905,6 +1853,9 @@
         }
         showToast('Berhasil masuk!', 'success');
         authModal.classList.add('hidden');
+        if (data?.user) {
+          await activateUserWorkspace(data.user, { forceReload: true });
+        }
       }
     } catch (err) {
       const friendly = formatAuthError(err.message);
@@ -941,19 +1892,70 @@
     showToast(`Link reset password dikirim ke ${email}.`, 'success');
   };
 
+  const btnSyncNow = document.getElementById('btnSyncNow');
+  if (btnSyncNow) {
+    btnSyncNow.onclick = async () => {
+      if (!sb || !currentUser) return;
+      retryAttempt = 0;
+      const hadPending = (userStore?.pendingOps?.length || 0) > 0;
+      const result = await flushPendingOps({ silent: false, showSuccessToast: hadPending });
+      if (result.ok) {
+        await loadCloudSessions();
+        if (!hadPending) showToast('Data sudah tersinkron dengan cloud.', 'success');
+      }
+    };
+  }
+
   document.getElementById('btnSignOut').onclick = async () => {
-    if (!sb) return;
-    await sb.auth.signOut();
+    if (!sb || isSigningOut) return;
+    const signOutBtn = document.getElementById('btnSignOut');
+    isSigningOut = true;
+    signOutBtn.disabled = true;
+    signOutBtn.textContent = 'Menyimpan data...';
+
+    let unsyncedCount = 0;
+    try {
+      // 1) Persist latest in-memory snapshot into this user's isolated store
+      saveActiveStateToStore();
+
+      // 2) Flush pending changes to Supabase BEFORE wiping auth token
+      if (currentUser && userStore?.pendingOps?.length) {
+        const res = await flushPendingOps({ silent: true });
+        unsyncedCount = res.remaining || 0;
+      }
+
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+
+      await sb.auth.signOut();
+    } catch (err) {
+      console.error('Sign out error:', err);
+    } finally {
+      isSigningOut = false;
+      signOutBtn.disabled = false;
+      signOutBtn.textContent = 'Keluar (Sign Out)';
+    }
+
+    loadedUserId = null;
+    activeLoadPromise = null;
     currentUser = null;
+    userStore = null;
     allowGuestWorkspace = false;
     sessionsList = [];
-    state = loadLocalState();
+    state = loadGuestState();
     renderSessionSelect();
     updateCloudUI();
     renderAll();
     setWorkspaceVisible(false);
     authModal.classList.remove('hidden');
-    showToast('Berhasil keluar dari akun.', 'info');
+
+    if (unsyncedCount > 0) {
+      showToast(`Keluar akun. ${unsyncedCount} perubahan aman di memori perangkat & akan tersinkron saat masuk lagi.`, 'warn');
+    } else {
+      showToast('Berhasil keluar. Semua data akun tersimpan aman.', 'info');
+    }
   };
 
   async function initAuth() {
@@ -966,28 +1968,63 @@
       return;
     }
 
-    const { data: { session } } = await sb.auth.getSession();
-    if (session?.user) {
-      currentUser = session.user;
+    // Register listener BEFORE getSession; NEVER await sb.from(...) inside this callback (prevents JS v2 auth lock deadlock)
+    sb.auth.onAuthStateChange((event, session) => {
+      if (isSigningOut) return;
+
+      if (event === 'SIGNED_OUT') {
+        loadedUserId = null;
+        activeLoadPromise = null;
+        currentUser = null;
+        userStore = null;
+        sessionsList = [];
+        state = loadGuestState();
+        renderSessionSelect();
+        updateCloudUI();
+        renderAll();
+        if (!allowGuestWorkspace) {
+          setWorkspaceVisible(false);
+          authModal.classList.remove('hidden');
+        }
+        return;
+      }
+
+      const nextUser = session?.user || null;
+      if (!nextUser) return;
+
+      if (event === 'TOKEN_REFRESHED' && currentUser?.id === nextUser.id) {
+        currentUser = nextUser;
+        if (userStore?.pendingOps?.length) {
+          setTimeout(() => flushPendingOps({ silent: true }), 0);
+        }
+        return;
+      }
+
+      const needsLoad = nextUser.id !== loadedUserId;
+      currentUser = nextUser;
       updateCloudUI();
-      setWorkspaceVisible(true);
-      await loadCloudSessions();
-    } else {
+      if (needsLoad) {
+        setTimeout(() => {
+          if (!isSigningOut && currentUser?.id === nextUser.id) {
+            activateUserWorkspace(nextUser);
+          }
+        }, 0);
+      }
+    });
+
+    try {
+      const { data: { session } } = await sb.auth.getSession();
+      if (session?.user) {
+        await activateUserWorkspace(session.user);
+      } else {
+        setWorkspaceVisible(false);
+        authModal.classList.remove('hidden');
+      }
+    } catch (err) {
+      console.error('Init auth error:', err);
       setWorkspaceVisible(false);
       authModal.classList.remove('hidden');
     }
-
-    sb.auth.onAuthStateChange(async (_event, session) => {
-      const nextUser = session?.user || null;
-      const changed = nextUser?.id !== currentUser?.id;
-      currentUser = nextUser;
-      updateCloudUI();
-      if (changed && currentUser) {
-        setWorkspaceVisible(true);
-        authModal.classList.add('hidden');
-        await loadCloudSessions();
-      }
-    });
   }
 
   initAuth();
